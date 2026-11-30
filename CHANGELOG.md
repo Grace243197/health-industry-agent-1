@@ -3,7 +3,7 @@
 > 本文件记录每一轮**实质改动**：改了什么、为什么改、怎么验证、怎么回滚。
 > 详细过程与实测输出在 `docs/` 下对应文档里，这里只留索引与结论。
 
-当前仓库版本：**v7-pipeline-web**（2026-11-30）
+当前仓库版本：**v8-rollback-llm-probe**（2026-11-30）
 
 ---
 
@@ -19,6 +19,49 @@
 | V5 | 2026-11-23 | 生成 Agent（双源强制 + 证据索引）+ 调度 Agent（subprocess 隔离 + 审计 + 回退一次） | `docs/v5-generator-dispatcher-20261123.md` |
 | V6 | 2026-11-23 | 知识库 Agent：staging/frozen/archive 两分法 + registry 账本 + 人工冻结闸门（五个 Agent 全部可运行） | `docs/v6-knowledge-agent-20261123.md` |
 | V7 | 2026-11-30 | 无 key 也能跑的五 Agent 链路（harvest/ingest/draft/pipeline）+ 网页链路模式 + PubMed 反爬墙修复 | `docs/v7-pipeline-web-20261130.md` |
+| V8 | 2026-11-30 | 密钥问题结论（三条合法路径）+ `probe_llm` 端点自检 + 脚本链路的驳回回退 | `docs/v8-rollback-llm-probe-20261130.md` |
+
+---
+
+## V8（2026-11-30）逐项说明
+
+### 0. 密钥结论（先查后做）
+
+本机 `DASHSCOPE_API_KEY` / `AGENT_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` 全部未配置，
+项目内无 `.env`，Ollama 也没装。
+
+两条不能走：① 不能借用 Qwen Code 的登录凭据（不是 DashScope key，提取属凭据滥用）；
+② 不能用 GitHub 上公开泄露的 key（未授权访问 + 已被吊销 + 可能中转窃取内容）。
+三条合法路径：百炼新用户额度 / 本机 Ollama / 继续规则模式。
+
+### 1. 改了什么
+
+| 路径 | 类型 | 内容 |
+|---|---|---|
+| `tools/probe_llm.py` | 新增 | 模型端点自检：最小请求、按状态码给结论、密钥打码、无 key 给三条路径 |
+| `verify-agent/run_cli.py` | 修改 | `--precheck --json` 输出机器可读结果 |
+| `generator-agent/agent/draft.py` | 修改 | `draft_report(..., exclude=[...])` 支持排除被驳回来源 |
+| `generator-agent/run_cli.py` | 修改 | `--draft --exclude SRC001,SRC002` |
+| `dispatcher-agent/pipeline.py` | 修改 | `_plan_rollback` / `_count_verdicts`；链路里执行"驳回→重写→复核"一次 |
+| 测试 | 新增 | 生成 +1、调度 +2，总数 63 → 66 |
+
+### 2. 怎么验证
+
+```bash
+python tools/probe_llm.py                      # 无 key 时给三条路径，退出码 2
+cd dispatcher-agent && python run_cli.py --pipeline "..." --approve 李四 --limit 1
+python -m unittest discover -s tests           # 五个目录合计 66
+```
+
+实测：链路六段全 OK（`verified: 2`）；五套单测 8+8+13+17+20=66 全过；探针无 key 提示正确。
+
+### 3. 边界
+
+- 规则模式下 claim 摘自原文，`contradicted` 几乎不出现，回退分支主要靠单测覆盖；
+- 真实模型仍未接入，`probe_llm` 只验证端点连通性；
+- 审批界面、轻量模式的双源强制仍未做。
+
+详见 `docs/v8-rollback-llm-probe-20261130.md`。
 
 ---
 

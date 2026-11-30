@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -8,7 +10,8 @@ BASE = Path(__file__).resolve().parent.parent
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
-from agent.draft import _snippet   # noqa: E402
+from agent.config import Config                    # noqa: E402
+from agent.draft import _snippet, draft_report     # noqa: E402
 
 PUBMED_TEXT = """# Mandibular advancement device vs CPAP
 
@@ -58,6 +61,52 @@ class SnippetTests(unittest.TestCase):
 
     def test_empty_text(self):
         self.assertEqual(_snippet(""), "")
+
+
+class DraftExclude(unittest.TestCase):
+    """校验驳回后重写：被排除的来源不能再出现在报告里。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        kb = root / "knowledge-agent" / "knowledge_base"
+        (kb / "frozen").mkdir(parents=True)
+        (kb / "staging").mkdir(parents=True)
+        (root / "research-collector-agent" / "sources").mkdir(parents=True)
+        (root / "research-collector-agent" / "sources" / "SRC100.md").write_text(
+            "- source_id: SRC100\n", encoding="utf-8")
+
+        body = "睡眠监测设备可以记录心率与呼吸，并在长期使用中形成个人基线。\n"
+        (kb / "frozen" / "SRC001.md").write_text(
+            "# A\n- source_id: SRC001\n\n## 原文摘录\n" + body, encoding="utf-8")
+        (kb / "staging" / "SRC002.md").write_text(
+            "# B\n- source_id: SRC002\n\n## 原文摘录\n" + body, encoding="utf-8")
+        (kb / "registry.jsonl").write_text("\n".join([
+            json.dumps({"source_id": "SRC001", "title": "A", "evidence_level": "A",
+                        "status": "frozen", "path": "frozen/SRC001.md"}, ensure_ascii=False),
+            json.dumps({"source_id": "SRC002", "title": "B", "evidence_level": "C",
+                        "status": "staging", "path": "staging/SRC002.md"}, ensure_ascii=False),
+        ]), encoding="utf-8")
+
+        self.config = Config(
+            base_dir=root / "generator-agent",
+            KB_FROZEN_DIR=str(kb / "frozen"),
+            KB_REGISTRY=str(kb / "registry.jsonl"),
+            COLLECTOR_SOURCES_DIR=str(root / "research-collector-agent" / "sources"),
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_exclude_drops_rejected_source(self):
+        first = draft_report(self.config, "测试主题")
+        self.assertTrue(first["ok"])
+        self.assertIn("SRC002", first["markdown"])
+
+        second = draft_report(self.config, "测试主题", exclude=["SRC002"])
+        self.assertTrue(second["ok"])
+        self.assertNotIn("SRC002", second["markdown"])
+        self.assertIn("SRC001", second["markdown"])
 
 
 if __name__ == "__main__":

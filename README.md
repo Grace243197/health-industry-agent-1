@@ -1,5 +1,7 @@
 # general-domain-research-multi-agent-tool（睡眠健康 · 睡眠监测）
 
+> **V8（2026-11-30）**：补上"密钥到底怎么解决"的答案 —— 新增 `tools/probe_llm.py`（端点自检，密钥打码，无 key 时给出三条合法路径：百炼额度 / 本机 Ollama / 规则模式），并把"校验驳回自动回退一次"从模型模式补到脚本链路（`--precheck --json` + `--draft --exclude` + pipeline 回退）。单测 63 → 66。详见 `docs/v8-rollback-llm-probe-20261130.md`。
+>
 > **V7（2026-11-30）**：**没有 API key 也能跑通整条链**。新增四个脚本模式：采集 `--harvest`（真实检索+抓原文+落来源卡，PubMed 走 E-utilities 并识别反爬墙）、知识库 `--ingest` / `--freeze --by`、生成 `--draft`（规则模板，明确标注未调用模型）、调度 `--pipeline`（串起四段+校验+PDF）。网页首页加了「五 Agent 链路」开关。单测 52 → 63。详见 `docs/v7-pipeline-web-20261130.md`。
 >
 > **V6（2026-11-23）**：补上知识库 Agent —— 五个 Agent **全部可运行**。`knowledge-agent/`（8 工具）实现 staging/frozen/archive 两分法、`registry.jsonl` 账本与**人工冻结闸门**：`approved_by` 为空或写成"待定/TODO"一律拒绝，冻结后 `frozen/` 只读。调度已能真实调用知识库。五个 Agent 共 52 个单测全过。详见 `docs/v6-knowledge-agent-20261123.md`。
@@ -126,6 +128,7 @@ cd dispatcher-agent && python run_cli.py --task "调研成人睡眠监测行业"
 | `tools/supplement_collector.py` | 补充收集：分析缺口 + `--fetch` 调用 fetch_sources |
 | `tools/ingest.py` | 入库：`inbox/notes/*.md` + **`inbox/pdfs/*.pdf`**（V3 起，pypdf 抽文本、扫描件拒收） |
 | `tools/probe_search.py` | 探针：验证千问 `enable_search` 在两条协议下的真实返回结构（需 `DASHSCOPE_API_KEY`） |
+| `tools/probe_llm.py` | 探针：模型端点自检（百炼 / Ollama / 任意 OpenAI 兼容），密钥打码，无 key 时给合法路径 |
 | `tools/ask_report.py` | 问答：问题 → 本地检索证据 → 答案 → `output/<时间戳>_report.md/.pdf` |
 | `tools/report_pdf.py` | 排版：Markdown 报告转 PDF（自动找中文字体，可用 `REPORT_FONT` 指定） |
 | `tools/web_ui.py` | 网页窗口：提问、看答案与证据表、点按钮下载 PDF（标准库，只监听本机） |
@@ -150,6 +153,21 @@ cd dispatcher-agent
 - 网页首页勾选「五 Agent 链路」并填批准人，就走调度统管的完整链路；批准人留空会被人工闸门拦下。
 - 未配置 `DASHSCOPE_API_KEY` 时，两类模式都会明确写"未调用模型"，不会假装是推理结论。
 - PDF 页眉固定为项目名，正文含结论、证据清单表、逐条溯源与方法限制四节。
+
+## 模型接入：三条合法路径
+
+```bash
+.venv\Scripts\python.exe tools/probe_llm.py     # 先自检端点，再写进各 Agent 的 .env
+```
+
+| 方案 | 成本 | 配置 |
+|---|---|---|
+| 阿里云百炼新用户额度 | 额度内 0 元 | `.env` 写 `AGENT_API_KEY=sk-...`（`AGENT_BASE_URL` 默认就是百炼兼容地址） |
+| 本机 Ollama + Qwen2.5 | 免费、可离线 | `ollama pull qwen2.5:7b`；`AGENT_BASE_URL=http://127.0.0.1:11434/v1`、`AGENT_API_KEY=ollama`、`AGENT_MODEL=qwen2.5:7b` |
+| 规则模式 | 0 元 | 不配任何 key，报告标注"未调用模型" |
+
+**不要使用 GitHub 上公开分享的 key**：那是泄露凭据，使用即未授权访问，且可能被中转窃取内容。
+也不要复用 Qwen Code 自身的登录凭据——那不是 DashScope API-KEY。
 
 ### 搜索替代方案
 1. 首选：固定 URL 清单 + `fetch_sources.py` 直链抓取

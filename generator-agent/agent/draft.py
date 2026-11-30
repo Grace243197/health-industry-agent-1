@@ -102,7 +102,9 @@ def _snippet(text: str, limit: int = 220) -> str:
     return body[:limit]
 
 
-def draft_report(config, topic: str = "", limit: int = 8) -> dict:
+def draft_report(config, topic: str = "", limit: int = 8, exclude=None) -> dict:
+    """exclude：要排除的 source_id 集合。校验驳回后重写时用它剔除问题来源。"""
+    exclude = set(exclude or [])
     ok, message = preflight(config)
     if not ok:
         return {"ok": False, "message": message}
@@ -115,6 +117,8 @@ def draft_report(config, topic: str = "", limit: int = 8) -> dict:
 
     items = []
     for record in records:
+        if record.get("source_id") in exclude:
+            continue                      # 被校验驳回的来源，不再引用
         path = kb_root / record.get("path", "")
         if not path.is_file():
             continue

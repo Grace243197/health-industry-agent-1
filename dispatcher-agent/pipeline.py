@@ -146,12 +146,40 @@ def run_pipeline(config, topic, approve="", limit=3, make_pdf=True):
     match = GENERATED_RE.search(outcome["stdout"])
     report_md = match.group(1).strip() if match else ""
 
-    # 5) 校验（规则预检，不调用模型）：先准备本次 claims 与原文
+    # 5) 校验（规则预检）：先准备本次 claims 与原文，再用 --json 拿机器可读结果
     claims_dir, claim_count, copied = _prepare_verification(config, report_md)
-    outcome = execute(config, "校验 Agent", paths["verifier"],
-                      ["--precheck", "--claims", str(claims_dir)])
-    record("verify", outcome)
-    verify_stdout = outcome["stdout"]
+
+    def run_verify():
+        outcome = execute(config, "校验 Agent", paths["verifier"],
+                          ["--precheck", "--claims", str(claims_dir), "--json"])
+        record("verify", outcome)
+        try:
+            return json.loads((outcome["stdout"] or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return []
+
+    results = run_verify()
+    rejected = _plan_rollback(results)
+
+    # 5.1) 被驳回 → 排除问题来源重写一次，再复核。只回退一次。
+    rolled_back = False
+    if rejected:
+        steps.append({"stage": "rollback_plan", "ok": True, "returncode": 0,
+                      "stdout": "被驳回来源：{0}".format("、".join(rejected)), "stderr": ""})
+        outcome = execute(config, "生成 Agent", paths["generator"],
+                          ["--draft", topic, "--limit", str(max(2, limit * 2)),
+                           "--exclude", ",".join(rejected)])
+        if record("redraft", outcome):
+            match = GENERATED_RE.search(outcome["stdout"])
+            redraft_md = match.group(1).strip() if match else report_md
+            if redraft_md:
+                report_md = redraft_md
+                claims_dir, claim_count, copied = _prepare_verification(config, report_md)
+                results = run_verify()
+                rolled_back = True
+        if not rolled_back:
+            steps.append({"stage": "redraft", "ok": False, "returncode": None,
+                          "stdout": "", "stderr": "重写失败，保留首版报告"})
 
     # 6) PDF
     pdf_path = ""
@@ -172,27 +200,43 @@ def run_pipeline(config, topic, approve="", limit=3, make_pdf=True):
             steps.append({"stage": "pdf", "ok": False, "returncode": completed.returncode,
                           "stdout": "", "stderr": completed.stderr[:300]})
 
-    verdicts = _summarize_verdicts(verify_stdout)
+    remaining = _plan_rollback(results)
+    verdicts = _count_verdicts(results)
+    message = "链路完成"
+    if remaining:
+        message = "二次校验仍驳回（{0}），已停止回退，请人工复核".format("、".join(remaining))
+
     return {
         "ok": True,
         "steps": steps,
         "frozen_id": frozen_id,
         "report_md": report_md,
         "report_pdf": pdf_path,
-        "verify_stdout": verify_stdout,
         "verdicts": verdicts,
         "claims": claim_count,
         "sources_copied": copied,
-        "message": "链路完成",
+        "rejected": rejected,
+        "rolled_back": rolled_back,
+        "remaining_rejected": remaining,
+        "message": message,
     }
 
 
-def _summarize_verdicts(stdout: str) -> dict:
-    """从 --precheck 的表格里数一下四种结论各多少条。"""
+def _plan_rollback(results):
+    """哪些来源需要从重写里剔除：预检判 contradicted 的条目所属 source_id。"""
+    rejected = set()
+    for item in results or []:
+        if item.get("verdict") != "contradicted":
+            continue
+        for source_id in item.get("source_ids") or []:
+            rejected.add(source_id)
+    return sorted(rejected)
+
+
+def _count_verdicts(results):
     counts = {}
-    for line in (stdout or "").splitlines():
-        for verdict in ("verified", "partially_supported", "contradicted", "insufficient"):
-            if verdict in line:
-                counts[verdict] = counts.get(verdict, 0) + 1
-                break
+    for item in results or []:
+        verdict = item.get("verdict")
+        if verdict:
+            counts[verdict] = counts.get(verdict, 0) + 1
     return counts

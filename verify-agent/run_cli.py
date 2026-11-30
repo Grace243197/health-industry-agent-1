@@ -61,6 +61,8 @@ def main() -> int:
     parser.add_argument("--precheck", action="store_true", help="规则版预检（不调用模型）")
     parser.add_argument("--claims", default=None,
                         help="--precheck 时指定 claims 目录（默认 claims/），便于校验本次运行生成的断言")
+    parser.add_argument("--json", action="store_true",
+                        help="--precheck 时只输出机器可读 JSON（供调度判断是否回退）")
     parser.add_argument("--task", default=None, help="自然语言校验任务")
     parser.add_argument("--offline", action="store_true", help="强制离线假模型")
     parser.add_argument("--verbose", action="store_true")
@@ -79,6 +81,10 @@ def main() -> int:
         if not results:
             print("claims/ 下没有可预检的断言。先放入 claims_*.json 或 CLM*.md。")
             return 1
+        if args.json:
+            import json as _json
+            print(_json.dumps(results, ensure_ascii=False))
+            return 0
         print("{0:<16}{1:<22}{2:<8}{3}".format("claim_id", "预检结论", "重合度", "理由"))
         for item in results:
             print("{0:<16}{1:<22}{2:<8}{3}".format(

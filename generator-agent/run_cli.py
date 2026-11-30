@@ -77,6 +77,8 @@ def main() -> int:
     parser.add_argument("--draft", default=None,
                         help="脚本模式出稿：用规则模板把基线+来源卡组织成报告（不使用模型）")
     parser.add_argument("--limit", type=int, default=8, help="--draft 最多引用几条证据")
+    parser.add_argument("--exclude", default="",
+                        help="--draft 时排除的 source_id，逗号分隔（校验驳回后重写用）")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
@@ -87,7 +89,8 @@ def main() -> int:
     if args.draft is not None:
         from agent.draft import draft_report
         config = Config()
-        outcome = draft_report(config, args.draft, args.limit)
+        excluded = [item.strip() for item in (args.exclude or "").split(",") if item.strip()]
+        outcome = draft_report(config, args.draft, args.limit, exclude=excluded)
         if not outcome["ok"]:
             print(outcome["message"])
             return 3

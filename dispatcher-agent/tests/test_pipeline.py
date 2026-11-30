@@ -11,8 +11,8 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 from agent.config import Config                         # noqa: E402
-from pipeline import (_first_staging_id, _prepare_verification,   # noqa: E402
-                      _summarize_verdicts)
+from pipeline import (_count_verdicts, _first_staging_id, _plan_rollback,   # noqa: E402
+                      _prepare_verification)
 
 
 class PipelineHelpers(unittest.TestCase):
@@ -49,16 +49,29 @@ class PipelineHelpers(unittest.TestCase):
         self._write_registry([{"source_id": "SRC001", "status": "frozen"}])
         self.assertEqual(_first_staging_id(self.config), "")
 
-    def test_summarize_verdicts(self):
-        stdout = "\n".join([
-            "SRC001  verified  0.9  命中",
-            "SRC002  contradicted  0.6  数字不符",
-            "SRC003  insufficient  0.3  无原文",
-        ])
-        counts = _summarize_verdicts(stdout)
+    def test_count_verdicts(self):
+        results = [
+            {"verdict": "verified", "source_ids": ["SRC001"]},
+            {"verdict": "contradicted", "source_ids": ["SRC002"]},
+            {"verdict": "insufficient", "source_ids": ["SRC003"]},
+            {"verdict": "contradicted", "source_ids": ["SRC004"]},
+        ]
+        counts = _count_verdicts(results)
         self.assertEqual(counts["verified"], 1)
-        self.assertEqual(counts["contradicted"], 1)
+        self.assertEqual(counts["contradicted"], 2)
         self.assertEqual(counts["insufficient"], 1)
+
+    def test_plan_rollback_only_contradicted(self):
+        results = [
+            {"verdict": "verified", "source_ids": ["SRC001"]},
+            {"verdict": "contradicted", "source_ids": ["SRC002", "SRC003"]},
+            {"verdict": "insufficient", "source_ids": ["SRC004"]},
+        ]
+        self.assertEqual(_plan_rollback(results), ["SRC002", "SRC003"])
+
+    def test_plan_rollback_empty(self):
+        self.assertEqual(_plan_rollback([]), [])
+        self.assertEqual(_plan_rollback([{"verdict": "verified"}]), [])
 
     def test_prepare_verification_builds_claims_and_copies_sources(self):
         (self.root / "knowledge-agent" / "knowledge_base" / "frozen" / "SRC001.md").write_text(
