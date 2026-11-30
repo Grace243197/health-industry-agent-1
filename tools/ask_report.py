@@ -234,12 +234,84 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
     return "\n".join(lines)
 
 
+def answer_via_pipeline(question: str, approve: str = "", limit: int = 2) -> dict:
+    """走五 Agent 链路：调度 → 采集 → 知识库 → 生成 → 校验 → PDF。
+
+    approve 是"人工批准人"。为空时链路会在冻结这一步停住——
+    这正是人工闸门该有的表现，界面应把这句话原样告诉用户。
+    """
+    import subprocess
+
+    dispatcher = ROOT / "dispatcher-agent" / "run_cli.py"
+    if not dispatcher.is_file():
+        raise RuntimeError("找不到调度入口：{0}".format(dispatcher))
+
+    command = [sys.executable, str(dispatcher), "--pipeline", question, "--limit", str(limit)]
+    if approve.strip():
+        command += ["--approve", approve.strip()]
+
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    completed = subprocess.run(command, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace",
+                               cwd=str(ROOT), env=env, timeout=600)
+    stdout = completed.stdout or ""
+    if completed.returncode != 0:
+        return {"ok": False, "answer": stdout.strip()[-800:] or "链路中止",
+                "md_path": "", "pdf_path": "", "evidence": [], "used_llm": False}
+
+    md_match = re.search(r"报告：(.+)", stdout)
+    pdf_match = re.search(r"PDF ：(.+)", stdout)
+    md_path = md_match.group(1).strip() if md_match else ""
+    pdf_path = pdf_match.group(1).strip() if pdf_match else ""
+
+    markdown = Path(md_path).read_text(encoding="utf-8") if md_path and Path(md_path).is_file() else ""
+    bullets = re.findall(r"^- (.+?\[SRC\d+ \| [ABC]\])", markdown, re.MULTILINE)
+    answer = "\n".join("- " + item for item in bullets) if bullets else "（报告未抽出结论要点）"
+
+    evidence = [{"source_id": sid, "title": "", "evidence_level": level, "type": "pipeline",
+                 "file": md_path, "text": text}
+                for text, sid, level in re.findall(r"- (.+?) \[(SRC\d+) \| ([ABC])\]", markdown)]
+
+    # 链路产物在 generator-agent/reports/，网页下载只放行 output/；
+    # 复制一份到 output/ 并保持固定命名，下载按钮才可用。
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    if markdown:
+        md_copy = OUTPUT / "{0}_report.md".format(stamp)
+        md_copy.write_text(markdown, encoding="utf-8")
+        md_path = str(md_copy)
+    if pdf_path and Path(pdf_path).is_file():
+        pdf_copy = OUTPUT / "{0}_report.pdf".format(stamp)
+        pdf_copy.write_bytes(Path(pdf_path).read_bytes())
+        pdf_path = str(pdf_copy)
+
+    return {"ok": True, "answer": answer, "md_path": md_path, "pdf_path": pdf_path,
+            "evidence": evidence, "used_llm": False, "pipeline": True,
+            "markdown": markdown}
+
+
 def answer_question(question: str, top_k: int = 6, use_llm: bool = True,
-                    make_pdf: bool = True) -> dict:
-    """端到端：检索 → 组织答案 → 写 md → 转 pdf。返回结果字典。"""
+                    make_pdf: bool = True, pipeline: bool = False,
+                    approve: str = "") -> dict:
+    """端到端：检索 → 组织答案 → 写 md → 转 pdf。返回结果字典。
+
+    pipeline=True 时改走五 Agent 链路（调度统管），否则走本地检索的轻量路径。
+    """
     question = (question or "").strip()
     if not question:
         raise ValueError("问题不能为空")
+
+    if pipeline:
+        outcome = answer_via_pipeline(question, approve)
+        if not outcome["ok"]:
+            return {"question": question, "answer": outcome["answer"], "evidence": [],
+                    "markdown": outcome["answer"], "md_path": "", "pdf_path": "",
+                    "used_llm": False, "pipeline": True, "failed": True}
+        return {"question": question, "answer": outcome["answer"],
+                "evidence": outcome["evidence"], "markdown": outcome["markdown"],
+                "md_path": outcome["md_path"], "pdf_path": outcome["pdf_path"],
+                "used_llm": False, "pipeline": True}
 
     evidence = collect_evidence(question, top_k)
     answer, used_llm = write_answer(question, evidence) if use_llm else (
@@ -278,10 +350,14 @@ def main() -> int:
     ap.add_argument("--top-k", type=int, default=6)
     ap.add_argument("--no-llm", action="store_true", help="强制只用本地汇总，不调用模型")
     ap.add_argument("--no-pdf", action="store_true", help="只生成 Markdown")
+    ap.add_argument("--pipeline", action="store_true",
+                    help="走五 Agent 链路（调度→采集→知识库→生成→校验→PDF）")
+    ap.add_argument("--approve", default="", help="--pipeline 时的人工批准人姓名")
     args = ap.parse_args()
 
     try:
-        result = answer_question(args.question, args.top_k, not args.no_llm, not args.no_pdf)
+        result = answer_question(args.question, args.top_k, not args.no_llm, not args.no_pdf,
+                                 pipeline=args.pipeline, approve=args.approve)
     except Exception as exc:                                  # noqa: BLE001
         print("失败：{0}: {1}".format(type(exc).__name__, exc))
         return 1

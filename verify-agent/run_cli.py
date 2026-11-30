@@ -59,6 +59,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="成人睡眠监测调研 · 证据校验 Agent")
     parser.add_argument("--check", action="store_true", help="打印自检报告")
     parser.add_argument("--precheck", action="store_true", help="规则版预检（不调用模型）")
+    parser.add_argument("--claims", default=None,
+                        help="--precheck 时指定 claims 目录（默认 claims/），便于校验本次运行生成的断言")
     parser.add_argument("--task", default=None, help="自然语言校验任务")
     parser.add_argument("--offline", action="store_true", help="强制离线假模型")
     parser.add_argument("--verbose", action="store_true")
@@ -70,7 +72,8 @@ def main() -> int:
     config = Config()
 
     if args.precheck:
-        results, path = run_precheck(config.extra_dirs["claims"],
+        claims_dir = Path(args.claims) if args.claims else config.extra_dirs["claims"]
+        results, path = run_precheck(claims_dir,
                                      config.extra_dirs["sources"],
                                      config.extra_dirs["verifications"])
         if not results:

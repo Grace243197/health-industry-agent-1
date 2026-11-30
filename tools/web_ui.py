@@ -61,6 +61,9 @@ th { color: #6b7280; font-weight: 600; }
 .btn.ghost { background: #eef2f7; color: #334155; }
 .btn.ghost:hover { background: #e2e8f0; }
 .empty { color: #9ca3af; font-size: 13px; }
+.opt { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #374151; }
+.opt input[type=text] { padding: 8px 10px; font-size: 13px; border: 1px solid #d1d5db; border-radius: 6px; width: 140px; }
+.row { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; width: 100%; margin-top: 10px; }
 ul.recent { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 ul.recent a { color: #2563eb; text-decoration: none; }
 footer { color: #9ca3af; font-size: 12px; margin-top: 28px; text-align: center; }
@@ -96,8 +99,16 @@ def home(error: str = "") -> bytes:
 <div class="card">
   {error}
   <form method="post" action="/ask">
-    <input type="text" name="q" placeholder="例如：CPAP 依从性对疗效有什么影响" autofocus>
+    <input type="text" name="q" placeholder="例如：CPAP adherence cardiovascular outcomes" autofocus>
     <button type="submit">生成报告</button>
+    <div class="row">
+      <label class="opt"><input type="checkbox" name="pipeline" value="1">
+        五 Agent 链路（采集→知识库→生成→校验）</label>
+      <label class="opt">批准人
+        <input type="text" name="approve" placeholder="冻结基线必须填">
+      </label>
+    </div>
+    <p class="empty" style="margin:6px 0 0">链路模式会真实联网检索；批准人为空时会在冻结这一步被人工闸门拦下。</p>
   </form>
   <p class="empty" style="margin:12px 0 0">首次使用：把 PDF 放进 <code>inbox/pdfs/</code>，先跑 <code>python tools/ingest.py --run-id demo</code>。</p>
 </div>
@@ -109,6 +120,15 @@ def home(error: str = "") -> bytes:
 
 
 def result_page(result: dict) -> bytes:
+    if result.get("failed"):
+        body = """
+<h1>链路中止</h1>
+<div class="card">
+  <div class="answer">{0}</div>
+  <a class="btn ghost" href="/">返回</a>
+</div>""".format(html.escape(result.get("answer", "")))
+        return page("链路中止", body)
+
     evidence_rows = []
     for index, item in enumerate(result["evidence"], 1):
         snippet = html.escape(item["text"])
@@ -137,7 +157,10 @@ def result_page(result: dict) -> bytes:
         html.escape(md_name))
     download += '<a class="btn ghost" href="/">再问一个</a>'
 
-    mode = "模型组织（仅限证据）" if result["used_llm"] else "本地汇总（未调用模型）"
+    if result.get("pipeline"):
+        mode = "五 Agent 链路（规则模式，未调用模型）"
+    else:
+        mode = "模型组织（仅限证据）" if result["used_llm"] else "本地汇总（未调用模型）"
     body = """
 <h1>{q}</h1>
 <p class="sub">命中 {n} 条来源 ｜ {mode}</p>
@@ -223,13 +246,17 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
-        question = (urllib.parse.parse_qs(raw).get("q") or [""])[0].strip()
+        fields = urllib.parse.parse_qs(raw)
+        question = (fields.get("q") or [""])[0].strip()
+        use_pipeline = (fields.get("pipeline") or [""])[0] == "1"
+        approve = (fields.get("approve") or [""])[0].strip()
 
         if not question:
             return self._send(home("请先输入一个问题。"), status=400)
 
         try:
-            result = answer_question(question, top_k=6, use_llm=self.use_llm, make_pdf=True)
+            result = answer_question(question, top_k=6, use_llm=self.use_llm, make_pdf=True,
+                                     pipeline=use_pipeline, approve=approve)
         except Exception as exc:                             # noqa: BLE001
             return self._send(
                 page("出错了", "<h1>生成失败</h1><p>{0}: {1}</p><p><a href='/'>返回</a></p>".format(

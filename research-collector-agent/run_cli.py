@@ -63,12 +63,32 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="成人睡眠监测调研 · 采集 Agent")
     parser.add_argument("--check", action="store_true", help="打印自检报告，不联网")
     parser.add_argument("--task", default=None, help="自然语言采集任务")
+    parser.add_argument("--harvest", default=None,
+                        help="脚本模式采集：检索 + 抓原文 + 写来源卡（不使用模型）")
+    parser.add_argument("--limit", type=int, default=3, help="--harvest 最多保存几份来源卡")
     parser.add_argument("--offline", action="store_true", help="强制离线假模型")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     if args.check:
         return do_check()
+
+    if args.harvest:
+        from agent.harvest import harvest
+        config = Config()
+        print("脚本模式采集：{0}（后端 {1}）".format(args.harvest, config.search_backend))
+        outcome = harvest(config, args.harvest, args.limit)
+        for card in outcome["cards"]:
+            print("  [+] {0} {1}（{2} 字符）{3}".format(
+                card["source_id"], card["title"][:50], card["chars"], card["url"]))
+        for item in outcome["failed"]:
+            print("  [-] 抓取失败 {0}：{1}".format(item["url"], item["reason"]))
+        for error in outcome["search_errors"]:
+            print("  [!] 检索源告警：{0}".format(error))
+        print("共保存 {0} 份来源卡，失败 {1} 条。".format(
+            len(outcome["cards"]), len(outcome["failed"])))
+        return 0 if outcome["cards"] else 1
+
     if not args.task:
         parser.print_help()
         return 2

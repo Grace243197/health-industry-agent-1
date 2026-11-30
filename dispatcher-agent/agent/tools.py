@@ -44,14 +44,19 @@ def _audit(config, agent_name, task, ok, returncode, summary):
         file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
-def _dispatch(config, agent_name, path, task, extra_args=()):
-    """调用下游 Agent。永远返回文本，不抛异常。"""
-    if not path.is_file():
-        _audit(config, agent_name, task, False, None, "入口不存在")
-        return ("调用失败：下游入口不存在 {0}。\n"
-                "（该 Agent 尚未实现，不能伪造它的产出。）").format(path)
+def execute(config, agent_name, path, args):
+    """执行下游 run_cli.py，返回结构化结果（含 returncode）。
 
-    command = [sys.executable, str(path), "--task", task, *extra_args]
+    单独抽出来是为了让脚本模式的 pipeline 复用同一套超时、编码、审计逻辑，
+    不必再写一份 subprocess。
+    """
+    if not path.is_file():
+        _audit(config, agent_name, " ".join(args), False, None, "入口不存在")
+        return {"ok": False, "returncode": None, "stdout": "", "stderr": "",
+                "text": ("调用失败：下游入口不存在 {0}。\n"
+                         "（该 Agent 尚未实现，不能伪造它的产出。）").format(path)}
+
+    command = [sys.executable, str(path), *args]
     # 关键：Windows 下子进程默认按 GBK 写管道，父进程按 UTF-8 读会全是乱码，
     # 连"驳回"两个字都识别不出来。强制子进程输出 UTF-8。
     env = dict(os.environ)
@@ -68,23 +73,35 @@ def _dispatch(config, agent_name, path, task, extra_args=()):
             env=env,
         )
     except subprocess.TimeoutExpired:
-        _audit(config, agent_name, task, False, None, "下游超时")
-        return "调用失败：{0} 超时（>{1} 秒），已中止。".format(agent_name, config.timeout)
+        _audit(config, agent_name, " ".join(args), False, None, "下游超时")
+        return {"ok": False, "returncode": None, "stdout": "", "stderr": "timeout",
+                "text": "调用失败：{0} 超时（>{1} 秒），已中止。".format(
+                    agent_name, config.timeout)}
     except OSError as exc:
-        _audit(config, agent_name, task, False, None, str(exc))
-        return "调用失败：{0} 无法启动（{1}）。".format(agent_name, exc)
+        _audit(config, agent_name, " ".join(args), False, None, str(exc))
+        return {"ok": False, "returncode": None, "stdout": "", "stderr": str(exc),
+                "text": "调用失败：{0} 无法启动（{1}）。".format(agent_name, exc)}
 
     stdout = (completed.stdout or "").strip()
     stderr = (completed.stderr or "").strip()
     ok = completed.returncode == 0
-    _audit(config, agent_name, task, ok, completed.returncode,
+    _audit(config, agent_name, " ".join(args), ok, completed.returncode,
            (stdout or stderr)[:300])
 
     if not ok:
-        return ("调用失败：{0} 返回码 {1}。\n标准错误摘要：{2}\n标准输出摘要：{3}").format(
+        text = ("调用失败：{0} 返回码 {1}。\n标准错误摘要：{2}\n标准输出摘要：{3}").format(
             agent_name, completed.returncode, stderr[:600] or "(空)", stdout[:600] or "(空)")
+    else:
+        text = "调用成功：{0}（返回码 0）\n{1}".format(
+            agent_name, stdout[:4000] or "(下游没有输出)")
 
-    return "调用成功：{0}（返回码 0）\n{1}".format(agent_name, stdout[:4000] or "(下游没有输出)")
+    return {"ok": ok, "returncode": completed.returncode,
+            "stdout": stdout, "stderr": stderr, "text": text}
+
+
+def _dispatch(config, agent_name, path, task, extra_args=()):
+    """调用下游 Agent 的模型模式（--task）。永远返回文本，不抛异常。"""
+    return execute(config, agent_name, path, ["--task", task, *extra_args])["text"]
 
 
 def build(config, sandbox):

@@ -74,12 +74,28 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="成人睡眠监测调研 · 生成 Agent")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--task", default=None)
+    parser.add_argument("--draft", default=None,
+                        help="脚本模式出稿：用规则模板把基线+来源卡组织成报告（不使用模型）")
+    parser.add_argument("--limit", type=int, default=8, help="--draft 最多引用几条证据")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     if args.check:
         return do_check()
+
+    if args.draft is not None:
+        from agent.draft import draft_report
+        config = Config()
+        outcome = draft_report(config, args.draft, args.limit)
+        if not outcome["ok"]:
+            print(outcome["message"])
+            return 3
+        print("已生成：{0}（引用 {1} 条：frozen {2} / staging {3}）".format(
+            outcome["path"], outcome["items"], outcome["frozen"], outcome["staging"]))
+        print("生成方式：规则模板，未调用模型。")
+        return 0
+
     if not args.task:
         parser.print_help()
         return 2

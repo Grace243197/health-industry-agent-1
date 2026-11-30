@@ -1,5 +1,7 @@
 # general-domain-research-multi-agent-tool（睡眠健康 · 睡眠监测）
 
+> **V7（2026-11-30）**：**没有 API key 也能跑通整条链**。新增四个脚本模式：采集 `--harvest`（真实检索+抓原文+落来源卡，PubMed 走 E-utilities 并识别反爬墙）、知识库 `--ingest` / `--freeze --by`、生成 `--draft`（规则模板，明确标注未调用模型）、调度 `--pipeline`（串起四段+校验+PDF）。网页首页加了「五 Agent 链路」开关。单测 52 → 63。详见 `docs/v7-pipeline-web-20261130.md`。
+>
 > **V6（2026-11-23）**：补上知识库 Agent —— 五个 Agent **全部可运行**。`knowledge-agent/`（8 工具）实现 staging/frozen/archive 两分法、`registry.jsonl` 账本与**人工冻结闸门**：`approved_by` 为空或写成"待定/TODO"一律拒绝，冻结后 `frozen/` 只读。调度已能真实调用知识库。五个 Agent 共 52 个单测全过。详见 `docs/v6-knowledge-agent-20261123.md`。
 >
 > **V5（2026-11-23）**：补上「生成 + 调度」——`generator-agent/`（5 工具，双源强制、证据索引带 A/B/C）、`dispatcher-agent/`（7 工具，subprocess 隔离、审计日志、校验驳回自动回退一次）。四个 Agent 共 32 个单测全过；调度已能真实调用采集并落审计。知识库 Agent 尚未实现，`run_knowledge` 会如实报「入口不存在」。详见 `docs/v5-generator-dispatcher-20261123.md`。
@@ -139,9 +141,14 @@ cd dispatcher-agent && python run_cli.py --task "调研成人睡眠监测行业"
 
 # 3) 网页窗口版（浏览器打开 http://127.0.0.1:8000）
 .venv\Scripts\python.exe tools/web_ui.py
+
+# 4) 五 Agent 链路（无 key 也能跑：真实检索 + 规则出稿 + 规则预检 + PDF）
+cd dispatcher-agent
+..\..\.venv\Scripts\python.exe run_cli.py --pipeline "CPAP adherence cardiovascular outcomes" --approve 张三 --limit 2
 ```
 
-- 未配置 `DASHSCOPE_API_KEY` 时，答案退化为"原文片段汇总"，报告里会明确写"未调用模型"，不会假装是推理结论。
+- 网页首页勾选「五 Agent 链路」并填批准人，就走调度统管的完整链路；批准人留空会被人工闸门拦下。
+- 未配置 `DASHSCOPE_API_KEY` 时，两类模式都会明确写"未调用模型"，不会假装是推理结论。
 - PDF 页眉固定为项目名，正文含结论、证据清单表、逐条溯源与方法限制四节。
 
 ### 搜索替代方案

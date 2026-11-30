@@ -71,12 +71,35 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="成人睡眠监测调研 · 总调度")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--task", default=None)
+    parser.add_argument("--pipeline", default=None,
+                        help="脚本模式全链路：采集→知识库→生成→校验→PDF（不使用模型）")
+    parser.add_argument("--approve", default="",
+                        help="--pipeline 时的人工批准人姓名；不传则跳过冻结，生成会被双源强制拒绝")
+    parser.add_argument("--limit", type=int, default=3, help="--pipeline 采集几条来源")
+    parser.add_argument("--no-pdf", action="store_true", help="--pipeline 不导出 PDF")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     if args.check:
         return do_check()
+
+    if args.pipeline is not None:
+        from pipeline import run_pipeline
+        outcome = run_pipeline(Config(), args.pipeline, args.approve,
+                               args.limit, not args.no_pdf)
+        print("== 链路执行 ==")
+        for step in outcome["steps"]:
+            print("  [{0}] {1}".format("OK" if step["ok"] else "--", step["stage"]))
+        if not outcome["ok"]:
+            print("\n中止于 {0}：{1}".format(outcome["stage"], outcome["message"]))
+            return 3
+        print("\n报告：{0}".format(outcome["report_md"]))
+        print("PDF ：{0}".format(outcome["report_pdf"] or "（未生成）"))
+        if outcome["verdicts"]:
+            print("预检分布：{0}".format(outcome["verdicts"]))
+        return 0
+
     if not args.task:
         parser.print_help()
         return 2

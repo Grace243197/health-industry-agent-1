@@ -3,7 +3,7 @@
 > 本文件记录每一轮**实质改动**：改了什么、为什么改、怎么验证、怎么回滚。
 > 详细过程与实测输出在 `docs/` 下对应文档里，这里只留索引与结论。
 
-当前仓库版本：**v6-knowledge-agent**（2026-11-23）
+当前仓库版本：**v7-pipeline-web**（2026-11-30）
 
 ---
 
@@ -18,6 +18,64 @@
 | V4 | 2026-11-23 | 多 Agent 运行时起步：公共内核 + 同步机制 + 采集 Agent + 校验 Agent | `docs/v4-agents-collector-verify-20261123.md` |
 | V5 | 2026-11-23 | 生成 Agent（双源强制 + 证据索引）+ 调度 Agent（subprocess 隔离 + 审计 + 回退一次） | `docs/v5-generator-dispatcher-20261123.md` |
 | V6 | 2026-11-23 | 知识库 Agent：staging/frozen/archive 两分法 + registry 账本 + 人工冻结闸门（五个 Agent 全部可运行） | `docs/v6-knowledge-agent-20261123.md` |
+| V7 | 2026-11-30 | 无 key 也能跑的五 Agent 链路（harvest/ingest/draft/pipeline）+ 网页链路模式 + PubMed 反爬墙修复 | `docs/v7-pipeline-web-20261130.md` |
+
+---
+
+## V7（2026-11-30）逐项说明
+
+### 0. 动手前的审计
+
+`sync_core --check` 5 个一致；五个 `--check` 全 OK；52 个单测全过；PDF 中文可读回。
+结论：V3~V6 功能完整，但**没有 key 时链路跑不动**（采集不写卡、生成不出稿），本轮补这个。
+
+### 1. 改了什么
+
+| 路径 | 类型 | 内容 |
+|---|---|---|
+| `research-collector-agent/agent/harvest.py` | 新增 | 脚本采集：检索→抓原文→落来源卡；PubMed 走 E-utilities；识别反爬墙 |
+| `research-collector-agent/run_cli.py` | 修改 | 新增 `--harvest` / `--limit` |
+| `knowledge-agent/run_cli.py` | 修改 | 新增 `--ingest`、`--freeze --by` |
+| `generator-agent/agent/draft.py` | 新增 | 规则模板出稿（要点 + 证据索引 + 局限） |
+| `generator-agent/run_cli.py` | 修改 | 新增 `--draft` / `--limit` |
+| `dispatcher-agent/agent/tools.py` | 修改 | 抽出 `execute()`，供脚本链路复用超时/编码/审计 |
+| `dispatcher-agent/pipeline.py` | 新增 | 四段串联 + 校验准备 + PDF |
+| `dispatcher-agent/run_cli.py` | 修改 | 新增 `--pipeline` / `--approve` / `--limit` / `--no-pdf` |
+| `verify-agent/run_cli.py` | 修改 | `--precheck` 支持 `--claims` 指定本次断言目录 |
+| `tools/ask_report.py` | 修改 | 新增 pipeline 模式，答案取报告要点，产物复制到 `output/` |
+| `tools/web_ui.py` | 修改 | 首页新增「五 Agent 链路」开关与批准人输入 |
+| 测试 | 新增 | 采集 +3、生成 +3、调度 +5，总数 52 → 63 |
+
+### 2. 为什么
+
+老师要看的最终形态是"问一句 → 有出处 → PDF → 下载"。链路虽然齐了，但没有 key 时
+采集不落卡、生成不出稿，网页只能显示"没检索到"，等于演示不了。脚本模式让这条链在没有
+模型的情况下也能产出**真实**素材与报告，同时不绕过人工闸门。
+
+### 3. 怎么验证
+
+```bash
+python tools/sync_core.py --check
+cd dispatcher-agent && python run_cli.py --pipeline "CPAP adherence cardiovascular outcomes" --approve 张三 --limit 2
+```
+
+实测六段全 OK，报告 2 条要点（均 A 级、带 SRC 编号），预览分布 `{'verified': 2}`；
+网页勾选链路模式后 POST 返回 200，下载 PDF 24,247 字节且以 `%PDF` 开头。
+
+### 4. 本轮修的三个真问题
+
+1. **PubMed 反爬墙被当原文**：抓到 "Cookies must be enabled" 就入库 → 改走 E-utilities，并加反爬墙识别（正文<200 字符 + cookie/captcha 关键词 → 判失败）。
+2. **摘录只存 800 字符**，摘要正文被截断在作者单位里 → 提到 4000。
+3. **规则出稿摘到元数据/作者名单** → 改为「最内层小节 → 去表格与引用行 → 拼段 → 按句挑最长」。
+
+### 5. 边界
+
+- 仍是规则模式，报告明确写"未调用模型"；
+- 校验仍是规则预检，不是模型 verdict；
+- 脚本链路未实现"驳回后二次出稿"（模型模式的 `after_tools` 回退仍在）；
+- 网页只监听本机，无鉴权。
+
+详见 `docs/v7-pipeline-web-20261130.md`。
 
 ---
 

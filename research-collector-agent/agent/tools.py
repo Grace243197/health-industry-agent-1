@@ -109,6 +109,36 @@ def _to_text(raw, url, content_type):
     return text, "HTML"
 
 
+def fetch_url(url, timeout=25, max_bytes=MAX_BYTES):
+    """抓取并抽正文，返回 {url, kind, text, fetched_at}。
+
+    单独抽成模块函数，是为了让"脚本模式"（--harvest）复用同一套
+    内网拦截、体积上限与 PDF/HTML 抽取逻辑，不复制第二份。
+    """
+    _assert_public(url)
+    response = requests.get(
+        url, timeout=timeout, stream=True,
+        headers={"User-Agent": "sleep-research-agent/3.0 (+student project)"})
+    response.raise_for_status()
+
+    chunks, size = [], 0
+    for chunk in response.iter_content(8192):
+        size += len(chunk)
+        if size > max_bytes:
+            response.close()
+            raise ValueError("文件超过 {0} MB 上限".format(max_bytes // (1024 * 1024)))
+        chunks.append(chunk)
+
+    text, kind = _to_text(b"".join(chunks), response.url,
+                          response.headers.get("Content-Type", ""))
+    return {
+        "url": response.url,
+        "kind": kind,
+        "text": text,
+        "fetched_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
 def build(config, sandbox):
     registry = ToolRegistry()
 
@@ -153,29 +183,14 @@ def build(config, sandbox):
             url: http/https 链接
             max_chars: 最多返回多少字符，默认 6000
         """
-        _assert_public(url)
-        response = requests.get(
-            url, timeout=config.search_timeout, stream=True,
-            headers={"User-Agent": "sleep-research-agent/3.0 (+student project)"})
-        response.raise_for_status()
-
-        chunks, size = [], 0
-        for chunk in response.iter_content(8192):
-            size += len(chunk)
-            if size > MAX_BYTES:
-                response.close()
-                raise ValueError("文件超过 {0} MB 上限".format(MAX_BYTES // (1024 * 1024)))
-            chunks.append(chunk)
-
-        text, kind = _to_text(b"".join(chunks), response.url,
-                              response.headers.get("Content-Type", ""))
+        fetched = fetch_url(url, timeout=config.search_timeout)
         limit = max(1, int(max_chars))
-        body = text[:limit]
-        if len(text) > limit:
-            body += "\n...(原文共 {0} 字符，只返回前 {1})".format(len(text), limit)
+        body = fetched["text"][:limit]
+        if len(fetched["text"]) > limit:
+            body += "\n...(原文共 {0} 字符，只返回前 {1})".format(len(fetched["text"]), limit)
 
         return "最终URL: {0}\n抓取时间: {1}\n类型: {2}\n\n{3}".format(
-            response.url, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), kind, body)
+            fetched["url"], fetched["fetched_at"], fetched["kind"], body)
 
     @registry.register
     def save_file(path, content):
