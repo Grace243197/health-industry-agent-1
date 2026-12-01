@@ -104,7 +104,8 @@ def _prepare_verification(config, report_md):
     return claims_dir, len(claims), copied
 
 
-def run_pipeline(config, topic, approve="", limit=3, make_pdf=True):
+def run_pipeline(config, topic, approve="", limit=3, make_pdf=True, search_query=""):
+    """topic 是报告标题（用户原问题）；search_query 可选，用于中文提问先转英文检索。"""
     paths = {
         "collector": config.project_path("COLLECTOR_RUN_CLI",
                                          "research-collector-agent/run_cli.py"),
@@ -125,8 +126,9 @@ def run_pipeline(config, topic, approve="", limit=3, make_pdf=True):
         return outcome["ok"]
 
     # 1) 采集（--json 让调度拿到本轮新来源编号，供冻结与去重核对）
+    harvest_query = (search_query or topic).strip() or topic
     outcome = execute(config, "采集 Agent", paths["collector"],
-                      ["--harvest", topic, "--limit", str(max(1, limit)), "--json"])
+                      ["--harvest", harvest_query, "--limit", str(max(1, limit)), "--json"])
     if not record("collect", outcome):
         return {"ok": False, "stage": "collect", "steps": steps,
                 "message": "采集阶段失败，链路中止（不伪造后续产物）"}
@@ -135,6 +137,8 @@ def run_pipeline(config, topic, approve="", limit=3, make_pdf=True):
                if card.get("source_id")]
     duplicate_count = len(payload.get("duplicates", []))
     notes = []
+    if harvest_query != topic:
+        notes.append("检索词：{0}".format(harvest_query))
     if duplicate_count:
         notes.append("采集阶段 URL/PMID 重复跳过 {0} 条".format(duplicate_count))
 

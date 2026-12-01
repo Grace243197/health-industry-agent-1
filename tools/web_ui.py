@@ -1,25 +1,23 @@
 # -*- coding: utf-8 -*-
 """
-web_ui.py · 本地网页窗口：提问 → 答案 → 下载 PDF 报告
+web_ui.py · 本地网页：中文提问 → 带出处与证据等级的答案 → PDF
 
-为什么用标准库：
-  这个页面只是把 `ask_report` 包一层，不需要框架。`http.server` 足够，
-  也不用为了演示再装 FastAPI/Flask。
-
-启动：
-  python tools/web_ui.py                     # http://127.0.0.1:8000
-  python tools/web_ui.py --port 8080
-  python tools/web_ui.py --no-llm            # 只做本地汇总，不调模型
+设计说明（unslop 九轮）：
+  - 方向：成人睡眠监测行业调研，性格「冷静、精确、像夜班实验记录」；
+    中性色走 ink 冷灰，强调色只用一个青绿，用在主操作、选中与证据等级点上。
+  - 一个亮点：首页右侧的「最近一次回答」深色预览，内容是真实历史，不是假数据。
+  - 签名细节：证据等级点（A 青绿 / B 琥珀 / C 灰），全站统一。
 
 安全边界：
-  - 默认只监听 127.0.0.1，不给同网段访问；
-  - /download/ 只放行 `output/` 下形如 `<时间戳>_report.pdf|md` 的文件，
-    其余路径一律 404，避免被拿来读任意文件。
+  - 只监听 127.0.0.1；
+  - /download/ 只放行 output/ 下 <时间戳>_report.pdf|md；
+  - /kb 的写操作全部走 knowledge-agent/run_cli.py，网页不直接改文件。
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import html
 import json
 import os
@@ -30,73 +28,565 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from ask_report import OUTPUT, ROOT, answer_question
+from ask_report import (HISTORY, OUTPUT, ROOT, answer_question, clip_text,
+                        model_configured)
+from zh_terms import to_english_query
 
 FILE_PATTERN = re.compile(r"^\d{8}-\d{6}_report\.(pdf|md)$")
+STAMP_PATTERN = re.compile(r"^(\d{8}-\d{6})_report\.md$")
 KNOWLEDGE_CLI = ROOT / "knowledge-agent" / "run_cli.py"
 KB_REGISTRY = ROOT / "knowledge-agent" / "knowledge_base" / "registry.jsonl"
 
+ICONS = {
+    "search": '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    "download": '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/>',
+    "file": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>'
+            '<path d="M14 3v5h5"/>',
+    "shield": '<path d="M12 3 5 6v5c0 4 3 7 7 9 4-2 7-5 7-9V6z"/>'
+              '<path d="m9 12 2 2 4-4"/>',
+    "back": '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "db": '<ellipse cx="12" cy="5" rx="7" ry="3"/>'
+          '<path d="M5 5v6c0 1.7 3.1 3 7 3s7-1.3 7-3V5"/>'
+          '<path d="M5 11v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>',
+}
+
+
+def icon(name: str, size: int = 16) -> str:
+    return ('<svg class="icon" width="{0}" height="{0}" viewBox="0 0 24 24" fill="none" '
+            'stroke="currentColor" stroke-width="1.5" stroke-linecap="round" '
+            'stroke-linejoin="round" aria-hidden="true">{1}</svg>').format(size, ICONS[name])
+
+
 STYLE = """
-:root { color-scheme: light; }
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --card: #ffffff;
+  --raised: #eceff4;
+  --ink: #111827;
+  --ink-2: #4b5565;
+  --muted: #6b7487;
+  --line: rgba(17, 24, 39, .10);
+  --accent: #0f766e;
+  --accent-soft: #e6f4f1;
+  --good: #15803d;
+  --warn: #b45309;
+  --bad: #b91c1c;
+  --ease: cubic-bezier(.22, 1, .36, 1);
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+}
 * { box-sizing: border-box; }
-body { margin: 0; padding: 32px 20px; font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
-       background: #f6f7f9; color: #1f2328; line-height: 1.7; }
-main { max-width: 860px; margin: 0 auto; }
-h1 { font-size: 22px; margin: 0 0 6px; }
-.sub { color: #6b7280; font-size: 13px; margin-bottom: 22px; }
-.card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px 22px; margin-bottom: 18px; }
-form { display: flex; gap: 10px; flex-wrap: wrap; }
-input[type=text] { flex: 1 1 420px; min-width: 240px; padding: 12px 14px; font-size: 15px;
-                   border: 1px solid #d1d5db; border-radius: 8px; }
-button { padding: 12px 20px; font-size: 15px; border: 0; border-radius: 8px;
-         background: #2563eb; color: #fff; cursor: pointer; }
-button:hover { background: #1d4ed8; }
-.answer { white-space: pre-wrap; font-size: 15px; }
-.tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px;
-       background: #eef2ff; color: #3730a3; margin-right: 6px; }
-.tag.C { background: #fef3c7; color: #92400e; }
-.tag.B { background: #dbeafe; color: #1e40af; }
-.tag.A { background: #dcfce7; color: #166534; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
-th, td { border-bottom: 1px solid #eceff3; padding: 8px 6px; text-align: left; vertical-align: top; }
-th { color: #6b7280; font-weight: 600; }
-.btn { display: inline-block; margin: 14px 10px 0 0; padding: 11px 18px; border-radius: 8px;
-       background: #059669; color: #fff; text-decoration: none; font-size: 15px; }
-.btn:hover { background: #047857; }
-.btn.ghost { background: #eef2f7; color: #334155; }
-.btn.ghost:hover { background: #e2e8f0; }
-.empty { color: #9ca3af; font-size: 13px; }
-.opt { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #374151; }
-.opt input[type=text] { padding: 8px 10px; font-size: 13px; border: 1px solid #d1d5db; border-radius: 6px; width: 140px; }
-.row { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; width: 100%; margin-top: 10px; }
-.mini { width: 96px; padding: 5px 8px; font-size: 12px; border: 1px solid #d1d5db; border-radius: 6px; }
-.tiny { padding: 5px 10px; font-size: 12px; margin: 0; }
-pre.answer { background: #f8fafc; border: 1px solid #eef2f7; border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
-ul.recent { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
-ul.recent a { color: #2563eb; text-decoration: none; }
-footer { color: #9ca3af; font-size: 12px; margin-top: 28px; text-align: center; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 400 15px/1.65 "Noto Sans SC", "Source Han Sans SC", "PingFang SC",
+        "Microsoft YaHei", system-ui, sans-serif;
+  font-feature-settings: "tnum" 1;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; }
+.icon { flex: none; vertical-align: -3px; }
+.shell { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+.topbar {
+  height: 64px; display: flex; align-items: center; justify-content: space-between;
+  gap: 24px; border-bottom: 1px solid var(--line);
+}
+.brand {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-size: 16px; font-weight: 500; text-decoration: none; letter-spacing: 0;
+}
+.brand-mark {
+  width: 24px; height: 24px; border-radius: 7px; background: var(--ink); color: #fff;
+  display: grid; place-items: center; font-size: 12px; line-height: 1;
+}
+.nav { display: flex; align-items: center; gap: 22px; font-size: 14px; color: var(--ink-2); }
+.nav a { text-decoration: none; }
+.nav a:hover { color: var(--ink); }
+.local {
+  display: inline-flex; align-items: center; gap: 7px;
+  font: 12px var(--mono); color: var(--muted);
+}
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--good); flex: none; }
+.hero {
+  display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, .88fr);
+  gap: 40px; align-items: center; padding: 56px 0 32px;
+  animation: rise .45s var(--ease) both;
+}
+.eyebrow { margin: 0; font: 12px var(--mono); color: var(--muted); letter-spacing: .02em; }
+h1 { margin: 12px 0 12px; font-size: 40px; line-height: 1.18; font-weight: 500; letter-spacing: -.01em; }
+.lede { margin: 0; max-width: 34em; font-size: 16px; color: var(--ink-2); }
+.preview {
+  background: #0e1418; color: #eef0f5; border-radius: 18px; padding: 20px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .06);
+}
+.preview-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  font: 12px var(--mono); color: #7a8296; margin-bottom: 16px;
+}
+.preview-q { margin: 0 0 10px; font-size: 13px; color: #a3a9b8; }
+.preview-a { margin: 0; font-size: 15px; line-height: 1.65; color: #eef0f5; }
+.preview-src { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.chip {
+  font: 12px var(--mono); color: #a3a9b8;
+  border: 1px solid rgba(238, 240, 245, .14); border-radius: 6px; padding: 3px 8px;
+}
+.grid {
+  display: grid; grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 24px; align-items: start; padding-bottom: 64px;
+}
+.card {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 16px; padding: 24px;
+}
+.card + .card { margin-top: 16px; }
+.card-title { margin: 0; font-size: 15px; font-weight: 500; }
+.card-hint { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+form { margin: 0; }
+textarea, input[type=text] {
+  width: 100%; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--raised); color: var(--ink); font: inherit;
+}
+textarea { min-height: 92px; padding: 14px 16px; resize: vertical; }
+input[type=text] { height: 40px; padding: 0 12px; font-size: 14px; }
+textarea:focus, input[type=text]:focus {
+  outline: 2px solid var(--accent); outline-offset: 1px; background: #fff;
+}
+.form-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap; margin-top: 12px;
+}
+.check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.check input { accent-color: var(--accent); }
+.approve { width: 120px; height: 34px; padding: 0 10px; font-size: 13px; }
+.primary {
+  display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 20px;
+  border: 0; border-radius: 10px; background: var(--ink); color: #fff;
+  font: 500 15px/1 inherit; cursor: pointer;
+  transition: background-color .14s var(--ease);
+}
+.primary:hover { background: #000; }
+.primary:active { transform: translateY(1px); }
+.hint { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+.stat { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.stat:last-child { border-bottom: 0; }
+.stat span { font-size: 14px; color: var(--ink-2); }
+.stat b { font: 500 16px var(--mono); }
+.level { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+.level.A { background: var(--accent); }
+.level.B { background: var(--warn); }
+.level.C { background: var(--muted); }
+.search { position: relative; margin-top: 14px; }
+.search .icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.search input { padding-left: 36px; }
+.list { list-style: none; margin: 10px 0 0; padding: 0; }
+.hist {
+  display: grid; grid-template-columns: 96px minmax(0, 1fr) auto;
+  gap: 12px; align-items: center; min-height: 44px; padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.hist:last-child { border-bottom: 0; }
+.hist time { font: 12px var(--mono); color: var(--muted); }
+.hist .q {
+  font-size: 14px; color: var(--ink); text-decoration: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.hist .q:hover { text-decoration: underline; }
+.hist .meta { display: inline-flex; align-items: center; gap: 10px; font: 12px var(--mono); color: var(--muted); }
+.hist .meta a { color: var(--ink-2); text-decoration: none; }
+.hist .meta a:hover { color: var(--ink); }
+.empty { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+.result-head { padding: 40px 0 8px; }
+.result-head h1 { font-size: 32px; margin: 8px 0; }
+.crumb { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); text-decoration: none; }
+.crumb:hover { color: var(--ink); }
+.meta { display: flex; flex-wrap: wrap; gap: 14px; font: 12px var(--mono); color: var(--muted); }
+.answer { white-space: pre-wrap; font-size: 15px; line-height: 1.78; color: var(--ink); }
+.note {
+  margin: 14px 0 0; padding: 12px 14px; border-radius: 10px;
+  background: var(--accent-soft); color: #115e59; font-size: 13px;
+}
+.table-wrap { overflow-x: auto; margin-top: 12px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th {
+  padding: 0 12px 8px 0; text-align: left; font: 500 12px var(--mono);
+  color: var(--muted); white-space: nowrap; border-bottom: 1px solid var(--line);
+}
+td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink-2); }
+th:last-child, td:last-child { padding-right: 0; }
+td.src { font: 12px var(--mono); color: var(--ink); white-space: nowrap; }
+td .sub { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 14px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--raised);
+  color: var(--ink); text-decoration: none; font-size: 14px; white-space: nowrap;
+  transition: background-color .14s var(--ease), border-color .14s var(--ease);
+}
+.btn:hover { background: #e3e8ee; }
+.btn.solid { background: var(--ink); border-color: var(--ink); color: #fff; }
+.btn.solid:hover { background: #000; }
+.btn.small { height: 30px; padding: 0 10px; font-size: 12px; }
+.notice { margin: 0 0 16px; padding: 12px 14px; border-radius: 10px; font-size: 13px; }
+.notice.ok { background: var(--accent-soft); color: #115e59; }
+.notice.bad { background: #fef2f2; color: var(--bad); }
+.inline-form { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.tiny-input { width: 96px; height: 30px; padding: 0 8px; font-size: 12px; }
+footer {
+  display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  border-top: 1px solid var(--line); padding: 20px 0 40px;
+  font-size: 12px; color: var(--muted);
+}
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.result-card { animation: rise .35s var(--ease) both; }
+@media (max-width: 880px) {
+  .hero { grid-template-columns: 1fr; gap: 24px; padding-top: 32px; }
+  .grid { grid-template-columns: 1fr; }
+  h1 { font-size: 32px; }
+  .preview { order: 2; }
+  .hist { grid-template-columns: minmax(0, 1fr) auto; }
+  .hist time { grid-column: 1 / -1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
 """
 
 
 def page(title: str, body: str) -> bytes:
-    return ("""<!doctype html>
+    document = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{0}</title><style>{1}</style></head>
-<body><main>{2}
-<footer>成人睡眠监测 · 多 Agent 调研体系 ｜ 本地运行，不对外网开放</footer>
-</main></body></html>""").format(html.escape(title), STYLE, body).encode("utf-8")
+<title>{title}</title><style>{style}</style></head>
+<body>
+<header class="shell topbar">
+  <a class="brand" href="/"><span class="brand-mark">眠</span>睡眠监测调研</a>
+  <nav class="nav">
+    <a href="/">提问</a>
+    <a href="/kb">审批台</a>
+    <a href="/#history">历史</a>
+    <span class="local"><span class="dot"></span>本地运行</span>
+  </nav>
+</header>
+<main class="shell">{body}</main>
+<footer class="shell">
+  <span>成人睡眠监测 · 多 Agent 调研体系</span>
+  <span>仅监听 127.0.0.1，不对外网开放</span>
+  <span>设计方法参考 <a href="https://github.com/heydamir/unslop">unslop</a>（CC BY 4.0）</span>
+</footer>
+</body></html>""".format(title=html.escape(title), style=STYLE, body=body)
+    return document.encode("utf-8")
 
 
-def recent_reports(limit: int = 8) -> str:
-    if not OUTPUT.is_dir():
-        return '<p class="empty">还没有生成过报告。</p>'
-    files = sorted(OUTPUT.glob("*_report.pdf"), reverse=True)[:limit]
-    if not files:
-        return '<p class="empty">还没有生成过报告。</p>'
-    items = "\n".join(
-        '<li><a href="/download/{0}">{0}</a></li>'.format(html.escape(f.name)) for f in files)
-    return '<ul class="recent">{0}</ul>'.format(items)
+def _stamp_to_text(stamp: str) -> str:
+    if not stamp:
+        return ""
+    try:
+        moment = datetime.datetime.fromisoformat(stamp)
+        return moment.strftime("%m-%d %H:%M")
+    except ValueError:
+        pass
+    try:
+        moment = datetime.datetime.strptime(stamp, "%Y%m%d-%H%M%S")
+    except (TypeError, ValueError):
+        return stamp
+    return moment.strftime("%m-%d %H:%M")
+
+
+def _clip_words(text: str, limit: int) -> str:
+    return clip_text(text, limit)
+
+
+def load_history() -> list:
+    """读 output/history.jsonl；旧报告没有记录时从 Markdown 标题反推问题。"""
+    records, seen = [], set()
+    if HISTORY.is_file():
+        for line in HISTORY.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not record.get("question"):
+                continue
+            records.append(record)
+            if record.get("report_md"):
+                seen.add(record["report_md"])
+
+    if OUTPUT.is_dir():
+        for md_path in sorted(OUTPUT.glob("*_report.md")):
+            if md_path.name in seen:
+                continue
+            match = STAMP_PATTERN.match(md_path.name)
+            text = md_path.read_text(encoding="utf-8", errors="replace")
+            heading = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
+            pdf_path = md_path.with_suffix(".pdf")
+            if "生成方式：**规则模板" in text:
+                mode = "pipeline"
+            elif "模型组织" in text:
+                mode = "llm"
+            else:
+                mode = "local"
+            records.append({
+                "time": (datetime.datetime.strptime(match.group(1), "%Y%m%d-%H%M%S").isoformat()
+                         if match else ""),
+                "question": heading.group(1).strip() if heading else md_path.stem,
+                "mode": mode,
+                "used_llm": mode == "llm",
+                "hits": 0,
+                "report_md": md_path.name,
+                "report_pdf": pdf_path.name if pdf_path.is_file() else "",
+                "legacy": True,
+            })
+
+    records.sort(key=lambda item: (item.get("time", ""), item.get("report_md", "")),
+                 reverse=True)
+    return records
+
+
+def search_history(records: list, query: str) -> list:
+    needle = (query or "").strip().casefold()
+    if not needle:
+        return records
+    return [record for record in records
+            if needle in (record.get("question") or "").casefold()]
+
+
+def _mode_label(record: dict) -> str:
+    if record.get("mode") == "pipeline":
+        return "五 Agent"
+    if record.get("used_llm"):
+        return "模型组织"
+    return "本地汇总"
+
+
+def _level(level: str) -> str:
+    value = (level or "C").upper()[:1]
+    if value not in ("A", "B", "C"):
+        value = "C"
+    return '<span class="level {0}"></span>{0}'.format(value)
+
+
+def _history_rows(records: list, query: str = "") -> str:
+    if not records:
+        if query.strip():
+            return '<p class="empty">没有匹配「{0}」的提问。换个关键词试试。</p>'.format(
+                html.escape(query))
+        return '<p class="empty">还没有历史提问。上面问一句，这里就会出现记录。</p>'
+    rows = []
+    for record in records[:40]:
+        question = html.escape(record.get("question", ""))
+        md_name = record.get("report_md") or ""
+        pdf_name = record.get("report_pdf") or ""
+        link = ('<a class="q" href="/download/{0}">{1}</a>'.format(html.escape(md_name), question)
+                if md_name and (OUTPUT / md_name).is_file() else
+                '<span class="q">{0}</span>'.format(question))
+        pdf = ('<a href="/download/{0}" title="下载 PDF">PDF</a>'.format(html.escape(pdf_name))
+               if pdf_name and (OUTPUT / pdf_name).is_file() else "")
+        hits = record.get("hits") or 0
+        sources = record.get("sources") or len(record.get("source_ids") or [])
+        count = "{0} 条".format(int(hits))
+        if sources:
+            count += " / {0} 源".format(int(sources))
+        meta = '<span class="meta"><span>{0}</span><span>{1}</span>{2}</span>'.format(
+            html.escape(_mode_label(record)), count, pdf)
+        rows.append('<li class="hist"><time>{0}</time>{1}{2}</li>'.format(
+            html.escape(_stamp_to_text(record.get("time", ""))), link, meta))
+    return '<ul class="list">{0}</ul>'.format("".join(rows))
+
+
+def _latest_preview() -> str:
+    """首页右侧的深色预览：取最近一份报告的真实结论要点。"""
+    for record in load_history():
+        md_name = record.get("report_md") or ""
+        path = OUTPUT / md_name
+        if not md_name or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        match = re.search(r"## 一、[^\n]*\n+(?:> [^\n]*\n+)*\s*-\s+(.+)", text)
+        if not match:
+            continue
+        excerpt = _clip_words(match.group(1).strip(), 180)
+        sources = record.get("source_ids") or []
+        chips = "".join('<span class="chip">{0}</span>'.format(html.escape(str(sid)))
+                        for sid in sources[:4])
+        return """<aside class="preview">
+  <div class="preview-head"><span>{0}</span><span>{1}</span></div>
+  <p class="preview-q">{2}</p>
+  <p class="preview-a">{3}</p>
+  <div class="preview-src">{4}</div>
+</aside>""".format(
+            _mode_label(record), html.escape(_stamp_to_text(record.get("time", ""))),
+            html.escape((record.get("question") or "")[:64]), html.escape(excerpt),
+            chips or '<span class="chip">无来源编号</span>')
+    return """<aside class="preview">
+  <div class="preview-head"><span>最近一次回答</span><span>尚无记录</span></div>
+  <p class="preview-q">还没有生成过报告</p>
+  <p class="preview-a">输入一个问题，答案与出处会出现在这里。</p>
+  <div class="preview-src"><span class="chip">SRC001</span><span class="chip">A 级</span></div>
+</aside>"""
+
+
+def _kb_stats() -> str:
+    records = load_kb_records()
+    counts = {"staging": 0, "frozen": 0, "archived": 0}
+    for record in records:
+        status = record.get("status")
+        if status in counts:
+            counts[status] += 1
+    return """<div class="card">
+  <h2 class="card-title">知识库</h2>
+  <div class="stat"><span>已冻结基线</span><b>{frozen}</b></div>
+  <div class="stat"><span>待审批</span><b>{staging}</b></div>
+  <div class="stat"><span>已归档</span><b>{archived}</b></div>
+  <p class="card-hint" style="margin-top:14px">冻结必须由人批准，Agent 不能自己批准自己。</p>
+  <a class="btn small" style="margin-top:12px" href="/kb">进入审批台</a>
+</div>""".format(**counts)
+
+
+def home(query: str = "", error: str = "") -> bytes:
+    records = load_history()
+    matched = search_history(records, query)
+    error_html = '<p class="notice bad">{0}</p>'.format(html.escape(error)) if error else ""
+    model_text = "模型可用" if model_configured() else "规则模式"
+    search_value = html.escape(query or "")
+    count_line = ("共 {0} 条匹配".format(len(matched)) if query.strip()
+                  else "最近 {0} 条".format(min(len(matched), 40)))
+    body = """
+<section class="hero">
+  <div>
+    <p class="eyebrow">成人睡眠监测 · 行业调研</p>
+    <h1>问一句，拿到带出处的答案</h1>
+    <p class="lede">检索本地知识库，或走五 Agent 链路真实检索 PubMed。每条要点都带来源编号与 A/B/C 证据等级，最后导出 PDF。</p>
+  </div>
+  {preview}
+</section>
+<div class="grid">
+  <div>
+    <section class="card">
+      {error}
+      <form method="post" action="/ask">
+        <label class="card-hint" for="q">问题</label>
+        <textarea id="q" name="q" placeholder="例如：CPAP 依从性与心血管结局" autofocus required></textarea>
+        <div class="form-row">
+          <div class="check-group" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+            <label class="check"><input type="checkbox" name="pipeline" value="1">五 Agent 链路</label>
+            <label class="check">批准人 <input class="approve" type="text" name="approve" placeholder="姓名"></label>
+          </div>
+          <button class="primary" type="submit">生成报告</button>
+        </div>
+        <p class="hint">中文可直接提问，系统会把常见术语映射成英文检索词；报告标题保留原问题。</p>
+      </form>
+    </section>
+    <section class="card" id="history">
+      <h2 class="card-title">历史提问</h2>
+      <p class="card-hint">{count_line}</p>
+      <form class="search" method="get" action="/#history">
+        {search_icon}
+        <input type="text" name="q" value="{search_value}" placeholder="搜索问过的问题" aria-label="搜索历史提问">
+      </form>
+      {rows}
+    </section>
+  </div>
+  <aside>
+    {stats}
+    <div class="card">
+      <h2 class="card-title">当前模式</h2>
+      <div class="stat"><span>答案生成</span><b style="font-size:13px">{model_text}</b></div>
+      <div class="stat"><span>检索</span><b style="font-size:13px">本地 / PubMed</b></div>
+      <p class="card-hint" style="margin-top:14px">未配置密钥时只汇总原文，报告会写明「未调用模型」。</p>
+    </div>
+    <div class="card">
+      <h2 class="card-title">怎么用</h2>
+      <p class="card-hint">1. 输入问题，直接生成报告<br>2. 需要新资料时勾选五 Agent 链路并填批准人<br>3. 在结果页下载 PDF，或在历史里回看</p>
+    </div>
+  </aside>
+</div>""".format(
+        preview=_latest_preview(), error=error_html, count_line=html.escape(count_line),
+        search_icon=icon("search"), search_value=search_value,
+        rows=_history_rows(matched, query), stats=_kb_stats(), model_text=html.escape(model_text))
+    return page("睡眠监测调研 · 提问与报告", body)
+
+
+def result_page(result: dict) -> bytes:
+    if result.get("failed"):
+        body = """
+<section class="result-head">
+  <a class="crumb" href="/">{back} 返回提问</a>
+  <h1>链路中止</h1>
+</section>
+<section class="card result-card">
+  <div class="answer">{answer}</div>
+  <p class="note">人工闸门或采集失败会中止链路；没有产物时不会写历史记录。</p>
+  <div class="actions"><a class="btn" href="/">返回提问</a></div>
+</section>""".format(back=icon("back"), answer=html.escape(result.get("answer", "")))
+        return page("链路中止", body)
+
+    evidence = result.get("evidence", [])
+    rows = []
+    for index, item in enumerate(evidence, 1):
+        text = _clip_words(item.get("text", ""), 240)
+        title = html.escape(clip_text(item.get("title") or "", 56))
+        rows.append(
+            '<tr><td class="src">{0}<span class="sub">{1}</span></td>'
+            '<td>{2}</td><td>{3}</td></tr>'.format(
+                html.escape(item.get("source_id", "")), title or "—",
+                _level(item.get("evidence_level", "C")), html.escape(text)))
+    table = ('<div class="table-wrap"><table><thead><tr><th>来源</th><th>等级</th>'
+             '<th>原文片段</th></tr></thead><tbody>{0}</tbody></table></div>'.format(
+                 "".join(rows)) if rows else '<p class="empty">没有命中任何原文。换一组关键词，或先入库资料。</p>')
+
+    pdf_name = Path(result["pdf_path"]).name if result.get("pdf_path") else ""
+    md_name = Path(result["md_path"]).name if result.get("md_path") else ""
+    actions = []
+    if pdf_name:
+        actions.append('<a class="btn solid" href="/download/{0}">{1} 下载 PDF</a>'.format(
+            html.escape(pdf_name), icon("download")))
+    if md_name:
+        actions.append('<a class="btn" href="/download/{0}">{1} 查看 Markdown</a>'.format(
+            html.escape(md_name), icon("file")))
+    actions.append('<a class="btn" href="/">返回提问</a>')
+
+    if result.get("pipeline"):
+        mode = "五 Agent 链路 · 规则模式"
+        note = "本页由规则模板出稿；校验是规则重合度抽检（independent=false），不是独立复核。"
+    elif result.get("used_llm"):
+        mode = "模型组织 · 仅限证据"
+        note = "模型只使用下方证据组织语言，未补充证据之外的内容。"
+    else:
+        mode = "本地汇总 · 未调用模型"
+        note = "当前只汇总原文片段，不做推理，也没有翻译；报告里已标明「未调用模型」。"
+
+    search_query = (result.get("search_query") or "").strip()
+    search_line = ("检索词：{0}".format(html.escape(search_query))
+                   if search_query and search_query != result.get("question") else "")
+    source_count = len({item.get("source_id") for item in evidence})
+    meta = '<div class="meta"><span>{0} 条证据 · {1} 个来源</span><span>{2}</span>{3}</div>'.format(
+        len(evidence), source_count, html.escape(mode),
+        '<span>{0}</span>'.format(search_line) if search_line else "")
+
+    body = """
+<section class="result-head">
+  <a class="crumb" href="/">{back} 返回提问</a>
+  <h1>{question}</h1>
+  {meta}
+</section>
+<section class="card result-card">
+  <div class="answer">{answer}</div>
+  <p class="note">{note}</p>
+  <div class="actions">{actions}</div>
+</section>
+<section class="card">
+  <h2 class="card-title">证据清单</h2>
+  <p class="card-hint"><span class="level A"></span>A 同行评审 / 标准　<span class="level B"></span>B 权威机构　<span class="level C"></span>C 待核实</p>
+  {table}
+</section>""".format(
+        back=icon("back"), question=html.escape(result.get("question", "")),
+        meta=meta, answer=html.escape(result.get("answer", "")), note=html.escape(note),
+        actions="".join(actions), table=table)
+    return page("调研结果 · " + result.get("question", "")[:30], body)
 
 
 def load_kb_records() -> list:
@@ -115,25 +605,33 @@ def load_kb_records() -> list:
 
 
 def kb_page(message: str = "", ok: bool = True) -> bytes:
-    """知识库审批页：把 staging 条目批准冻结 / 归档。"""
+    """知识库审批页：staging 批准冻结 / 归档；写操作走 run_cli。"""
     records = load_kb_records()
-    head = "<h1>知识库审批</h1><p class='sub'>staging 是临时素材；冻结进 frozen 需要人工批准，批准后只读。</p>"
+    head = """<section class="result-head">
+  <a class="crumb" href="/">{back} 返回提问</a>
+  <h1>知识库审批</h1>
+  <p class="meta" style="font-family:inherit"><span>staging 是临时素材</span><span>冻结需人工批准</span><span>冻结后只读</span></p>
+</section>""".format(back=icon("back"))
+
+    notice = ""
+    if message:
+        notice = '<p class="notice {0}">{1}</p>'.format(
+            "ok" if ok else "bad", html.escape(message))
 
     if not records:
-        body = head + """
-<div class="card">
+        body = head + """<section class="card">
+  {notice}
   <p class="empty">知识库还没有条目。先跑一次采集与入库：</p>
-  <pre class="answer">cd dispatcher-agent
-python run_cli.py --pipeline "CPAP adherence" --approve 张三</pre>
-  <a class="btn ghost" href="/">返回</a>
-</div>"""
+  <p class="card-hint" style="font-family:var(--mono);margin-top:8px">cd dispatcher-agent<br>python run_cli.py --pipeline "CPAP adherence" --approve 张三</p>
+  <div class="actions"><a class="btn" href="/">返回提问</a></div>
+</section>""".format(notice=notice)
         return page("知识库审批", body)
 
     counts = {}
     for record in records:
         status = record.get("status", "?")
         counts[status] = counts.get(status, 0) + 1
-    stats = "，".join("{0} {1}".format(key, value) for key, value in sorted(counts.items()))
+    stats = "　".join("{0} {1}".format(key, value) for key, value in sorted(counts.items()))
 
     order = {"staging": 0, "frozen": 1, "archived": 2}
     rows = []
@@ -144,137 +642,35 @@ python run_cli.py --pipeline "CPAP adherence" --approve 张三</pre>
         actions = []
         if status == "staging":
             actions.append(
-                '<form method="post" action="/kb/freeze" style="display:flex;gap:6px;margin:0">'
+                '<form class="inline-form" method="post" action="/kb/freeze">'
                 '<input type="hidden" name="source_id" value="{0}">'
-                '<input class="mini" type="text" name="approved_by" placeholder="批准人" required>'
-                '<button class="btn tiny" type="submit">批准冻结</button></form>'.format(sid))
+                '<input class="tiny-input" type="text" name="approved_by" placeholder="批准人" required>'
+                '<button class="btn small" type="submit">批准冻结</button></form>'.format(sid))
         if status in ("staging", "frozen"):
             actions.append(
-                '<form method="post" action="/kb/archive" style="margin:6px 0 0">'
+                '<form class="inline-form" method="post" action="/kb/archive">'
                 '<input type="hidden" name="source_id" value="{0}">'
-                '<button class="btn ghost tiny" type="submit">归档</button></form>'.format(sid))
+                '<button class="btn small" type="submit">归档</button></form>'.format(sid))
         rows.append(
-            "<tr><td>{0}</td><td>{1}</td><td><span class='tag {2}'>{2}</span></td>"
-            "<td>{3}</td><td>{4}</td><td>{5}</td></tr>".format(
-                sid, html.escape(record.get("title", "")[:48]),
-                html.escape(record.get("evidence_level", "C")),
+            '<tr><td class="src">{0}<span class="sub">{1}</span></td><td>{2}</td>'
+            '<td>{3}</td><td>v{4}</td><td>{5}</td></tr>'.format(
+                sid, html.escape((record.get("title") or "")[:52]),
+                _level(record.get("evidence_level", "C")),
                 html.escape(status), record.get("version", 1),
                 "".join(actions) or '<span class="empty">—</span>'))
 
-    notice = ""
-    if message:
-        color = "#065f46" if ok else "#b91c1c"
-        notice = "<div class='card' style='color:{0}'>{1}</div>".format(
-            color, html.escape(message))
-
     body = head + """
 {notice}
-<div class="card">
-  <strong style="font-size:14px">共 {n} 条（{stats}）</strong>
-  <table>
-    <thead><tr><th>source_id</th><th>标题</th><th>等级</th><th>状态</th><th>版本</th><th>操作</th></tr></thead>
-    <tbody>{rows}</tbody>
-  </table>
-</div>
-<div class="card"><a class="btn ghost" href="/">返回提问页</a></div>""".format(
-        notice=notice, n=len(records), stats=html.escape(stats), rows="".join(rows))
+<section class="card">
+  <h2 class="card-title">共 {n} 条</h2>
+  <p class="card-hint">{stats}</p>
+  <div class="table-wrap">
+    <table><thead><tr><th>来源</th><th>等级</th><th>状态</th><th>版本</th><th>操作</th></tr></thead>
+    <tbody>{rows}</tbody></table>
+  </div>
+</section>""".format(notice=notice, n=len(records), stats=html.escape(stats),
+                     rows="".join(rows))
     return page("知识库审批", body)
-
-
-def home(error: str = "") -> bytes:
-    error_html = '<p style="color:#b91c1c;font-size:13px">{0}</p>'.format(html.escape(error)) if error else ""
-    body = """
-<h1>问一个问题，拿一份带证据的报告</h1>
-<p class="sub">在本地知识库里检索原文 → 生成答案 → 导出 PDF 下载。检索不联网；未配置模型密钥时只做原文汇总。</p>
-<div class="card">
-  {error}
-  <form method="post" action="/ask">
-    <input type="text" name="q" placeholder="例如：CPAP adherence cardiovascular outcomes" autofocus>
-    <button type="submit">生成报告</button>
-    <div class="row">
-      <label class="opt"><input type="checkbox" name="pipeline" value="1">
-        五 Agent 链路（采集→知识库→生成→校验）</label>
-      <label class="opt">批准人
-        <input type="text" name="approve" placeholder="冻结基线必须填">
-      </label>
-    </div>
-    <p class="empty" style="margin:6px 0 0">链路模式会真实联网检索；批准人为空时会在冻结这一步被人工闸门拦下。</p>
-  </form>
-  <p class="empty" style="margin:12px 0 0">首次使用：把 PDF 放进 <code>inbox/pdfs/</code>，先跑 <code>python tools/ingest.py --run-id demo</code>。</p>
-</div>
-<div class="card">
-  <strong style="font-size:14px">最近的报告</strong>
-  {recent}
-</div>
-<div class="card">
-  <strong style="font-size:14px">知识库审批</strong>
-  <p class="empty" style="margin:6px 0 10px">查看 staging / frozen 条目，批准冻结或归档（冻结必须填批准人）。</p>
-  <a class="btn ghost" href="/kb">进入审批页</a>
-</div>""".format(error=error_html, recent=recent_reports())
-    return page("睡眠监测调研 · 提问与报告", body)
-
-
-def result_page(result: dict) -> bytes:
-    if result.get("failed"):
-        body = """
-<h1>链路中止</h1>
-<div class="card">
-  <div class="answer">{0}</div>
-  <a class="btn ghost" href="/">返回</a>
-</div>""".format(html.escape(result.get("answer", "")))
-        return page("链路中止", body)
-
-    evidence_rows = []
-    for index, item in enumerate(result["evidence"], 1):
-        snippet = html.escape(item["text"])
-        if len(snippet) > 220:
-            snippet = snippet[:220] + "…"
-        evidence_rows.append(
-            "<tr><td>{0}</td><td>{1}<br><span class='empty'>{2}</span></td>"
-            "<td><span class='tag {3}'>{3}</span></td><td>{4}</td></tr>".format(
-                index, html.escape(item["source_id"]),
-                html.escape(item["title"][:40]), html.escape(item["evidence_level"]), snippet))
-
-    table = ""
-    if evidence_rows:
-        table = ('<table><thead><tr><th>#</th><th>来源</th><th>等级</th><th>原文片段</th>'
-                 '</tr></thead><tbody>{0}</tbody></table>').format("".join(evidence_rows))
-    else:
-        table = '<p class="empty">没有命中任何原文。请先入库资料，或换一组关键词。</p>'
-
-    pdf_name = Path(result["pdf_path"]).name if result["pdf_path"] else ""
-    md_name = Path(result["md_path"]).name
-    download = ""
-    if pdf_name:
-        download = '<a class="btn" href="/download/{0}">下载 PDF 报告</a>'.format(
-            html.escape(pdf_name))
-    download += '<a class="btn ghost" href="/download/{0}">查看 Markdown</a>'.format(
-        html.escape(md_name))
-    download += '<a class="btn ghost" href="/">再问一个</a>'
-
-    if result.get("pipeline"):
-        mode = "五 Agent 链路（规则模式，未调用模型）"
-    else:
-        mode = "模型组织（仅限证据）" if result["used_llm"] else "本地汇总（未调用模型）"
-    body = """
-<h1>{q}</h1>
-<p class="sub">命中 {n} 条来源 ｜ {mode}</p>
-<div class="card">
-  <div class="answer">{answer}</div>
-  {download}
-</div>
-<div class="card">
-  <strong style="font-size:14px">证据清单</strong>
-  {table}
-</div>""".format(
-        q=html.escape(result["question"]),
-        n=len(result["evidence"]),
-        mode=html.escape(mode),
-        answer=html.escape(result["answer"]),
-        download=download,
-        table=table,
-    )
-    return page("调研结果 · " + result["question"][:30], body)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -300,7 +696,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
 
         if parsed.path == "/":
-            return self._send(home())
+            params = urllib.parse.parse_qs(parsed.query)
+            query = (params.get("q") or [""])[0]
+            return self._send(home(query))
 
         if parsed.path == "/kb":
             return self._send(kb_page())
@@ -355,15 +753,19 @@ class Handler(BaseHTTPRequestHandler):
         approve = (fields.get("approve") or [""])[0].strip()
 
         if not question:
-            return self._send(home("请先输入一个问题。"), status=400)
+            return self._send(home(error="请先输入一个问题。"), status=400)
 
+        search_query = to_english_query(question)
         try:
             result = answer_question(question, top_k=6, use_llm=self.use_llm, make_pdf=True,
-                                     pipeline=use_pipeline, approve=approve)
+                                     pipeline=use_pipeline, approve=approve,
+                                     search_query=search_query)
         except Exception as exc:                             # noqa: BLE001
             return self._send(
-                page("出错了", "<h1>生成失败</h1><p>{0}: {1}</p><p><a href='/'>返回</a></p>".format(
-                    html.escape(type(exc).__name__), html.escape(str(exc)))),
+                page("出错了", "<section class='result-head'><h1>生成失败</h1></section>"
+                              "<section class='card'><p class='notice bad'>{0}: {1}</p>"
+                              "<a class='btn' href='/'>返回提问</a></section>".format(
+                                  html.escape(type(exc).__name__), html.escape(str(exc)))),
                 status=500,
             )
 

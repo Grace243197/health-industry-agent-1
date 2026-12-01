@@ -31,9 +31,12 @@ import urllib.request
 from pathlib import Path
 
 from kb_search import load_registry, search
+from zh_terms import expand_terms, to_english_query
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "output"
+HISTORY = OUTPUT / "history.jsonl"
+AGENT_KB = ROOT / "knowledge-agent" / "knowledge_base"
 
 DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL = "qwen-plus"
@@ -49,10 +52,24 @@ STOPWORDS = {
 
 # ------------------------------------------------------------ 检索
 def extract_terms(question: str, max_terms: int = 6) -> list[str]:
-    """把问句拆成可检索的词：中文按标点/虚词切，英文按单词切。"""
-    chunks = re.split(r"[\s，。！？、；：“”‘’（）()\[\]【】/\\|,.;:!?\"']+", question)
-    terms: list[str] = []
+    """把问句拆成可检索的词：中文按标点/虚词切，英文按单词切。
 
+    英文素材占多数，所以先把中文专业词映射成英文术语放在最前面，
+    保证「CPAP 依从性」能命中英文卡片，而不是只拿中文词去撞空。
+    """
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    def add(term: str) -> None:
+        key = term.lower()
+        if term and key not in seen:
+            seen.add(key)
+            terms.append(term)
+
+    for term in expand_terms(question):
+        add(term)
+
+    chunks = re.split(r"[\s，。！？、；：“”‘’（）()\[\]【】/\\|,.;:!?\"']+", question)
     for chunk in chunks:
         chunk = chunk.strip()
         if not chunk:
@@ -62,16 +79,95 @@ def extract_terms(question: str, max_terms: int = 6) -> list[str]:
             if not piece or piece in STOPWORDS:
                 continue
             if len(piece) >= 2 or re.fullmatch(r"[A-Za-z]{2,}", piece):
-                terms.append(piece)
+                add(piece)
 
-    # 去重保序
-    seen, ordered = set(), []
+    return terms[:max_terms]
+
+
+def _agent_kb_records() -> list[dict]:
+    registry = AGENT_KB / "registry.jsonl"
+    if not registry.is_file():
+        return []
+    records = []
+    for line in registry.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if record.get("status") in ("frozen", "staging"):
+            records.append(record)
+    records.sort(key=lambda r: (r.get("status") != "frozen",
+                                {"A": 0, "B": 1}.get(r.get("evidence_level"), 2)))
+    return records
+
+
+def _excerpt(text: str, term: str, context: int = 120) -> str:
+    """围绕命中词取上下文，两端都退到空格，避免半个单词。"""
+    match = re.search(re.escape(term), text, re.IGNORECASE)
+    if not match:
+        return ""
+    start = max(0, match.start() - context)
+    end = min(len(text), match.end() + context)
+    if start > 0:
+        space = text.find(" ", start)
+        if 0 <= space < match.start():
+            start = space + 1
+    if end < len(text):
+        space = text.rfind(" ", start, end)
+        if space > match.end():
+            end = space
+    value = re.sub(r"\s+", " ", text[start:end]).strip()
+    return value + ("…" if end < len(text) else "")
+
+
+def _agent_body(text: str) -> str:
+    """只留摘要正文，避开卡片标题、source_id 与作者名单。"""
+    body = text
+    for marker in ("## 原文摘录", "## 原文（逐字保留", "## 原文"):
+        index = text.rfind(marker)
+        if index != -1:
+            body = text[index:]
+            break
+    match = re.search(r"(?im)^\s*(Abstract|BACKGROUND|OBJECTIVE|OBJECTIVES|"
+                      r"IMPORTANCE|INTRODUCTION|PURPOSE|AIM)\b", body)
+    if match:
+        body = body[match.start():]
+    return body
+
+
+def _agent_kb_evidence(terms: list[str], top_k: int) -> list[dict]:
+    """优先搜五 Agent 知识库（frozen/staging），本地轻量模式与链路共用同一批来源。"""
+    records = _agent_kb_records()
+    evidence, seen = [], set()
     for term in terms:
-        key = term.lower()
-        if key not in seen:
-            seen.add(key)
-            ordered.append(term)
-    return ordered[:max_terms]
+        for record in records:
+            path = AGENT_KB / record.get("path", "")
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            body = _agent_body(text)
+            excerpt = _excerpt(body, term)
+            if not excerpt:
+                continue
+            fingerprint = (record.get("source_id"), excerpt[:60])
+            if fingerprint in seen:
+                continue
+            seen.add(fingerprint)
+            evidence.append({
+                "source_id": record.get("source_id"),
+                "title": record.get("title", ""),
+                "evidence_level": record.get("evidence_level", "C"),
+                "type": record.get("source_type", "web"),
+                "file": record.get("path", ""),
+                "text": excerpt,
+                "term": term,
+            })
+            if len(evidence) >= top_k:
+                return evidence
+    return evidence
 
 
 def collect_evidence(question: str, top_k: int = 6) -> list[dict]:
@@ -81,8 +177,12 @@ def collect_evidence(question: str, top_k: int = 6) -> list[dict]:
     if not terms:
         terms = [question]
 
-    evidence: list[dict] = []
+    evidence = _agent_kb_evidence(terms, top_k)
     seen: set[tuple[str, str]] = set()
+    for item in evidence:
+        seen.add((item["source_id"], item["text"][:60]))
+    if len(evidence) >= top_k:
+        return evidence
 
     for term in terms:
         for hit in search(term, None, max(1, top_k)):
@@ -120,6 +220,11 @@ def _api_key() -> str:
             if line.startswith(("DASHSCOPE_API_KEY=", "AGENT_API_KEY=")):
                 return line.split("=", 1)[1].strip().strip('"').strip("'")
     return ""
+
+
+def model_configured() -> bool:
+    """界面用：只判断有没有可用密钥，不打印、不校验额度。"""
+    return bool(_api_key())
 
 
 def write_answer(question: str, evidence: list[dict]) -> tuple[str, bool]:
@@ -170,13 +275,47 @@ def _fallback_answer(question: str, evidence: list[dict]) -> str:
                 "可能原因：知识库为空、关键词未命中、或该主题尚未收集资料。"
                 "请先把 PDF/网页放进 `inbox/` 并运行 `tools/ingest.py`，"
                 "或换一组更具体的关键词。").format(question)
-    lines = ["以下为本地知识库命中的原文片段（未经模型改写）：", ""]
+    lines = ["以下为本地知识库命中的原文片段（英文原文，未翻译、未经模型改写）：", ""]
     for item in evidence[:5]:
         lines.append("- [{0}]（{1} 级）{2}".format(
             item["source_id"], item["evidence_level"], item["text"]))
     lines.append("")
-    lines.append("> 当前未配置模型密钥，因此只做原文汇总，不生成推理结论。")
+    lines.append("当前未配置模型密钥，因此只做原文汇总，不生成推理结论。")
     return "\n".join(lines)
+
+
+def _append_history(question: str, mode: str, evidence: list[dict],
+                    md_path: str = "", pdf_path: str = "",
+                    used_llm: bool = False, search_query: str = "") -> dict:
+    """把这次提问写进 output/history.jsonl，首页搜索栏据此查历史。"""
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    record = {
+        "time": datetime.datetime.now().isoformat(timespec="seconds"),
+        "question": question,
+        "mode": mode,
+        "used_llm": bool(used_llm),
+        "hits": len(evidence),
+        "sources": len({item.get("source_id") for item in evidence}),
+        "source_ids": [item.get("source_id") for item in evidence][:12],
+        "search_query": search_query,
+        "report_md": Path(md_path).name if md_path else "",
+        "report_pdf": Path(pdf_path).name if pdf_path else "",
+    }
+    with open(HISTORY, "a", encoding="utf-8") as file:
+        file.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return record
+
+
+def clip_text(text: str, limit: int) -> str:
+    """按词边界截断，用于报告表格与界面摘要。"""
+    value = re.sub(r"\s+", " ", text or "").strip()
+    if len(value) <= limit:
+        return value
+    window = value[:limit]
+    cut = max(window.rfind(" "), window.rfind("，"), window.rfind("；"), window.rfind(";"))
+    if cut < int(limit * 0.6):
+        cut = limit
+    return window[:cut].rstrip(" ,;，；") + "…"
 
 
 # ------------------------------------------------------------ 报告
@@ -199,10 +338,10 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
     ]
     for index, item in enumerate(evidence, 1):
         snippet = item["text"].replace("|", "／")
-        if len(snippet) > 160:
-            snippet = snippet[:160] + "…"
+        snippet = clip_text(snippet, 160)
         lines.append("| {0} | {1}（{2}） | {3} | {4} |".format(
-            index, item["source_id"], item["title"][:30], item["evidence_level"], snippet))
+            index, item["source_id"], clip_text(item["title"], 30),
+            item["evidence_level"], snippet))
 
     if not evidence:
         lines.append("| - | 无命中 | - | - |")
@@ -210,7 +349,7 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
     lines.extend(["", "## 三、逐条溯源", ""])
     for item in evidence:
         lines.extend([
-            "### [{0}] {1}".format(item["source_id"], item["title"][:60] or "（无标题）"),
+            "### [{0}] {1}".format(item["source_id"], clip_text(item["title"], 60) or "（无标题）"),
             "",
             "- 证据等级：{0}".format(item["evidence_level"]),
             "- 来源类型：{0}".format(item["type"]),
@@ -234,11 +373,13 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
     return "\n".join(lines)
 
 
-def answer_via_pipeline(question: str, approve: str = "", limit: int = 2) -> dict:
+def answer_via_pipeline(question: str, approve: str = "", limit: int = 2,
+                        search_query: str = "") -> dict:
     """走五 Agent 链路：调度 → 采集 → 知识库 → 生成 → 校验 → PDF。
 
     approve 是"人工批准人"。为空时链路会在冻结这一步停住——
     这正是人工闸门该有的表现，界面应把这句话原样告诉用户。
+    search_query 给定时用它检索（中文提问先映射成英文），报告标题仍用原问题。
     """
     import subprocess
 
@@ -247,6 +388,8 @@ def answer_via_pipeline(question: str, approve: str = "", limit: int = 2) -> dic
         raise RuntimeError("找不到调度入口：{0}".format(dispatcher))
 
     command = [sys.executable, str(dispatcher), "--pipeline", question, "--limit", str(limit)]
+    if search_query and search_query.strip() != question.strip():
+        command += ["--search-query", search_query.strip()]
     if approve.strip():
         command += ["--approve", approve.strip()]
 
@@ -293,27 +436,32 @@ def answer_via_pipeline(question: str, approve: str = "", limit: int = 2) -> dic
 
 def answer_question(question: str, top_k: int = 6, use_llm: bool = True,
                     make_pdf: bool = True, pipeline: bool = False,
-                    approve: str = "") -> dict:
+                    approve: str = "", search_query: str = "") -> dict:
     """端到端：检索 → 组织答案 → 写 md → 转 pdf。返回结果字典。
 
     pipeline=True 时改走五 Agent 链路（调度统管），否则走本地检索的轻量路径。
+    search_query 只影响检索；报告标题与历史记录仍用用户原问题。
     """
     question = (question or "").strip()
     if not question:
         raise ValueError("问题不能为空")
+    search_query = (search_query or "").strip() or to_english_query(question)
 
     if pipeline:
-        outcome = answer_via_pipeline(question, approve)
+        outcome = answer_via_pipeline(question, approve, search_query=search_query)
         if not outcome["ok"]:
             return {"question": question, "answer": outcome["answer"], "evidence": [],
                     "markdown": outcome["answer"], "md_path": "", "pdf_path": "",
-                    "used_llm": False, "pipeline": True, "failed": True}
+                    "used_llm": False, "pipeline": True, "failed": True,
+                    "search_query": search_query}
+        _append_history(question, "pipeline", outcome["evidence"],
+                        outcome["md_path"], outcome["pdf_path"], False, search_query)
         return {"question": question, "answer": outcome["answer"],
                 "evidence": outcome["evidence"], "markdown": outcome["markdown"],
                 "md_path": outcome["md_path"], "pdf_path": outcome["pdf_path"],
-                "used_llm": False, "pipeline": True}
+                "used_llm": False, "pipeline": True, "search_query": search_query}
 
-    evidence = collect_evidence(question, top_k)
+    evidence = collect_evidence(search_query, top_k)
     answer, used_llm = write_answer(question, evidence) if use_llm else (
         _fallback_answer(question, evidence), False)
     markdown = build_markdown(question, answer, evidence, used_llm)
@@ -333,6 +481,10 @@ def answer_question(question: str, top_k: int = 6, use_llm: bool = True,
             pdf_path = None
             markdown += "\n\n> PDF 生成失败：{0}: {1}".format(type(exc).__name__, exc)
 
+    _append_history(question, "llm" if used_llm else "local", evidence,
+                    str(md_path), str(pdf_path) if pdf_path else "",
+                    used_llm, search_query)
+
     return {
         "question": question,
         "answer": answer,
@@ -341,6 +493,7 @@ def answer_question(question: str, top_k: int = 6, use_llm: bool = True,
         "md_path": str(md_path),
         "pdf_path": str(pdf_path) if pdf_path else "",
         "used_llm": used_llm,
+        "search_query": search_query,
     }
 
 
@@ -353,11 +506,14 @@ def main() -> int:
     ap.add_argument("--pipeline", action="store_true",
                     help="走五 Agent 链路（调度→采集→知识库→生成→校验→PDF）")
     ap.add_argument("--approve", default="", help="--pipeline 时的人工批准人姓名")
+    ap.add_argument("--search-query", default="",
+                    help="覆盖检索词（中文提问可先给英文术语，报告标题仍用原问题）")
     args = ap.parse_args()
 
     try:
         result = answer_question(args.question, args.top_k, not args.no_llm, not args.no_pdf,
-                                 pipeline=args.pipeline, approve=args.approve)
+                                 pipeline=args.pipeline, approve=args.approve,
+                                 search_query=args.search_query)
     except Exception as exc:                                  # noqa: BLE001
         print("失败：{0}: {1}".format(type(exc).__name__, exc))
         return 1

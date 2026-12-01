@@ -116,7 +116,8 @@ def _openalex(query, top_k, timeout):
         "https://api.openalex.org/works?search={0}&per-page={1}".format(q, top_k), timeout)
     items = []
     for work in (data.get("results") or [])[:top_k]:
-        url = work.get("doi") or work.get("id") or ""
+        # OpenAlex 的 id 页面只是元数据，没有原文；只收有 DOI 的条目
+        url = work.get("doi") or ""
         if not url:
             continue
         items.append({

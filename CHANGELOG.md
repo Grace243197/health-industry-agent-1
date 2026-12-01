@@ -3,7 +3,7 @@
 > 本文件记录每一轮**实质改动**：改了什么、为什么改、怎么验证、怎么回滚。
 > 详细过程与实测输出在 `docs/` 下对应文档里，这里只留索引与结论。
 
-当前仓库版本：**v10-runtime-fixes**（2026-12-01）
+当前仓库版本：**v11-chinese-history-ui**（2026-12-01）
 
 ---
 
@@ -22,6 +22,48 @@
 | V8 | 2026-11-30 | 密钥问题结论（三条合法路径）+ `probe_llm` 端点自检 + 脚本链路的驳回回退 | `docs/v8-rollback-llm-probe-20261130.md` |
 | V9 | 2026-12-01 | 人工闸门搬到网页：`/kb` 审批页（批准冻结 / 归档），不需要 key | `docs/v9-approval-ui-20261201.md` |
 | V10 | 2026-12-01 | 修实跑暴露的问题：只冻结本轮来源、URL/PMID 去重、摘要截断、预检标签诚实化、空库自检失败 | `docs/v10-runtime-fixes-20261201.md` |
+| V11 | 2026-12-01 | 中文优先（术语映射）、历史提问 + 搜索、unslop 重做网页、清理旧数据 | `docs/v11-chinese-history-ui-20261201.md` |
+
+---
+
+## V11（2026-12-01）逐项说明
+
+### 1. 改了什么
+
+| 路径 | 类型 | 内容 |
+|---|---|---|
+| `tools/zh_terms.py` | 新增 | 中文术语 → 英文检索词（45 个睡眠/临床/行业词），只做词级替换 |
+| `tools/ask_report.py` | 修改 | 默认中文→英文检索；本地模式优先读五 Agent 知识库；写 `output/history.jsonl`；片段按词边界截断 |
+| `dispatcher-agent/pipeline.py` / `run_cli.py` | 修改 | 新增 `--search-query`：标题保留原问题，采集用英文检索词 |
+| `tools/web_ui.py` | 重写界面 | 中文优先布局、历史提问 + 搜索、统一 ink + 青绿视觉、证据等级点 |
+| `generator-agent/agent/draft.py` | 修改 | 报告头注明「证据要点保留原文语言，未做机器翻译」 |
+| `tools/tests/test_history.py` | 新增 | 8 个单测：中文映射、历史写入/回填/搜索、首页搜索框 |
+
+### 2. 为什么
+
+中文直接查英文素材命中率为 0；实测未翻译的「CPAP 依从性与心血管结局」会采到新生儿 CPAP 文献。历史只按时间戳存文件名，找不到「上次问的是什么」。旧界面是默认蓝按钮 + 多色胶囊 + 860px 窄列，按 unslop 九轮规范重做。
+
+### 3. 怎么验证
+
+- 单测：10+9+17+19+21+13 = **89 全过**。
+- 中文链路：`CPAP 依从性与心血管结局` → 检索词 `CPAP adherence cardiovascular outcomes` → 2 条成人 CPAP 心血管文献，PDF 正常。
+- 本地模式：同主题命中 4 条片段 / 2 个来源（同一论文的不同段落）。
+- 网页：`/`、`/kb`、`/health`、`/?q=CPAP` 均 200；历史 2 条可搜索；PDF 下载 200，非法文件名 404。
+- 首页/结果页/审批页用 Edge 无头截图核对，确认预览卡为深色、按钮不换行、时间不再溢出。
+
+### 4. 清理
+
+删除 `output/`、各 Agent 的 `reports/sources/claims/verifications/audit/traces`、V1 根目录 `knowledge_base/`、`runs/demo`、`runs/smoke-*`、`__pycache__/`。保留代码、`docs/`、`inbox/`、交接包 zip、第 10 周汇报 pptx。
+
+### 5. 怎么回滚
+
+```bash
+git revert <本轮 commit>
+```
+
+历史与报告在 `output/`（未入库），回滚代码不影响本机历史文件。
+
+详见 `docs/v11-chinese-history-ui-20261201.md`。
 
 ---
 

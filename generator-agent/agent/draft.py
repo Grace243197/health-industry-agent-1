@@ -246,6 +246,7 @@ def draft_report(config, topic: str = "", limit: int = 8, exclude=None) -> dict:
         "> 生成时间：{0} ｜ 引用条目：{1}（frozen {2} / staging {3}）".format(
             stamp.strftime("%Y-%m-%d %H:%M"), len(items), frozen, staging),
         "> 生成方式：**规则模板（未调用模型）**，只做原文要点选取与出处标注，不做推理。",
+        "> 证据要点保留原文语言（多为英文），未做机器翻译；中文仅用于标题与结构。",
     ]
     if duplicates_removed:
         lines.append("> 去重：按 URL/PMID 合并 {0} 条重复登记（去重前 {1} 条）。".format(

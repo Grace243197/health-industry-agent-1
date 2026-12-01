@@ -71,6 +71,8 @@ def _fetch(item, timeout):
     match = PUBMED_RE.search(url)
     if match:
         return _pubmed_abstract(match.group(1), timeout)
+    if "openalex.org" in url:
+        raise ValueError("OpenAlex 页面只有元数据，没有原文，跳过")
 
     fetched = fetch_url(url, timeout=timeout)
     lowered = fetched["text"][:400].lower()

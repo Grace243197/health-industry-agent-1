@@ -1,5 +1,7 @@
 # general-domain-research-multi-agent-tool（睡眠健康 · 睡眠监测）
 
+> **V11（2026-12-01）**：**中文优先 + 历史检索 + 界面重做**。中文问题会先把术语映射成英文检索词（报告标题仍保留原问题）；每次提问写入 `output/history.jsonl`，首页「历史提问」可搜索、回看、下载；网页按 unslop 设计规范重做（ink 中性色、单青绿强调、证据等级点）。同时清理了旧运行产物与 V1 旧知识库，本地模式改读五 Agent 知识库。单测 81 → 89。详见 `docs/v11-chinese-history-ui-20261201.md`。
+>
 > **V10（2026-12-01）**：修实跑暴露的问题 —— 调度**只冻结本轮新采来源**（此前会冻结上一轮遗留条目，导致报告跑题）；采集与入库按 **URL/PMID 去重**（此前同一篇论文会有多个编号）；报告按 URL 合并重复证据并按主题过滤跑题来源；摘要从结构化标签开始截、按词边界省略；规则预检显式标注 `independent=false`；空库时生成 Agent 自检返回失败。单测 71 → 81。详见 `docs/v10-runtime-fixes-20261201.md`。
 >
 > **V9（2026-12-01）**：把**人工闸门搬到网页** —— 新增 `/kb` 审批页：staging 条目上直接「批准冻结」（批准人必填），也可归档；批准后 registry 变成 `frozen + approved_by + 版本+1`。网页不直接改文件，所有写操作都走 `knowledge-agent/run_cli.py`；非法 source_id 直接拦。单测 66 → 71（新增网页层 5 个）。详见 `docs/v9-approval-ui-20261201.md`。
@@ -143,11 +145,12 @@ cd dispatcher-agent && python run_cli.py --task "调研成人睡眠监测行业"
 # 1) 建库（把真实 PDF 放进 inbox/pdfs/ 后）
 .venv\Scripts\python.exe tools/ingest.py --run-id demo
 
-# 2) 命令行版
-.venv\Scripts\python.exe tools/ask_report.py "LANMAO 睡眠记录仪与多导睡眠监测对比"
+# 2) 命令行版（中文可直接提问，常见术语会自动转成英文检索词）
+.venv\Scripts\python.exe tools/ask_report.py "CPAP 依从性与心血管结局"
 
 # 3) 网页窗口版（浏览器打开 http://127.0.0.1:8000）
 .venv\Scripts\python.exe tools/web_ui.py
+# 首页「历史提问」可搜索、回看、下载；每次提问写入 output/history.jsonl
 
 # 4) 五 Agent 链路（无 key 也能跑：真实检索 + 规则出稿 + 规则预检 + PDF）
 cd dispatcher-agent

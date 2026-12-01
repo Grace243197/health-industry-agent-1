@@ -76,6 +76,8 @@ def main() -> int:
     parser.add_argument("--approve", default="",
                         help="--pipeline 时的人工批准人姓名；不传则跳过冻结，生成会被双源强制拒绝")
     parser.add_argument("--limit", type=int, default=3, help="--pipeline 采集几条来源")
+    parser.add_argument("--search-query", default="",
+                        help="--pipeline 的检索词（报告标题仍用 --pipeline 的原问题）")
     parser.add_argument("--no-pdf", action="store_true", help="--pipeline 不导出 PDF")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--verbose", action="store_true")
@@ -87,7 +89,7 @@ def main() -> int:
     if args.pipeline is not None:
         from pipeline import run_pipeline
         outcome = run_pipeline(Config(), args.pipeline, args.approve,
-                               args.limit, not args.no_pdf)
+                               args.limit, not args.no_pdf, args.search_query)
         print("== 链路执行 ==")
         for step in outcome["steps"]:
             print("  [{0}] {1}".format("OK" if step["ok"] else "--", step["stage"]))
