@@ -90,7 +90,8 @@ def main() -> int:
             print("{0:<16}{1:<22}{2:<8}{3}".format(
                 item["claim_id"], item["verdict"], item["coverage"], item["reason"]))
         print("\n报告：{0}".format(path))
-        print("（规则预检不是最终 verdict，正式结论需模型或人工复核）")
+        print("（规则抽检：只比对字符重合度，independent=false；"
+              "不是独立复核，正式结论需模型或人工）")
         return 0
 
     if not args.task:

@@ -19,6 +19,7 @@ import datetime
 import json
 import os
 import re
+import urllib.parse
 from pathlib import Path
 
 EVIDENCE_LEVELS = {"A": "政府/标准/同行评审，或多源交叉", "B": "单一权威来源", "C": "企业宣传或未交叉验证"}
@@ -38,6 +39,26 @@ PLACEHOLDER_APPROVERS = {"", "待定", "todo", "tbd", "无", "未知", "n/a", "n
 
 def _now() -> str:
     return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+def normalize_url(url: str) -> str:
+    """URL 去重键：PMID/DOI 归一，忽略协议、站点大小写和末尾斜杠。"""
+    value = (url or "").strip()
+    if not value:
+        return ""
+    match = re.search(r"pubmed\.ncbi\.nlm\.nih\.gov/(\d+)", value)
+    if match:
+        return "pmid:" + match.group(1)
+    match = re.search(r"europepmc\.org/article/MED/(\d+)", value)
+    if match:
+        return "pmid:" + match.group(1)
+    match = re.search(r"doi\.org/(10\.\S+)", value)
+    if match:
+        return "doi:" + match.group(1).lower()
+    parsed = urllib.parse.urlsplit(value)
+    if parsed.netloc:
+        return parsed.netloc.lower() + parsed.path.rstrip("/")
+    return value.lower()
 
 
 def guess_level(title: str, source_type: str, url_or_path: str,
@@ -93,6 +114,16 @@ class KnowledgeBase(object):
     def find(self, source_id: str):
         for record in self.load_registry():
             if record.get("source_id") == source_id:
+                return record
+        return None
+
+    def find_by_url(self, url: str):
+        """按 URL/PMID 找已登记来源；用于拦住同一篇论文换编号重复入库。"""
+        key = normalize_url(url)
+        if not key:
+            return None
+        for record in self.load_registry():
+            if normalize_url(record.get("url_or_path", "")) == key:
                 return record
         return None
 
@@ -169,12 +200,6 @@ class KnowledgeBase(object):
             raise ValueError("原文为空，无法入库（扫描件需先 OCR）")
 
         meta = self._parse_meta(raw)
-        source_id = meta.get("source_id") or self.next_id()
-        existing = self.find(source_id)
-        if existing:
-            raise ValueError("{0} 已在库中（状态 {1}），未重复登记".format(
-                source_id, existing.get("status")))
-
         title = meta.get("title") or target.stem
         kind = source_type or meta.get("source_type") or (
             "pdf" if target.suffix.lower() == ".pdf" else "doc")
@@ -184,6 +209,16 @@ class KnowledgeBase(object):
                 url_or_path = str(target.relative_to(self.project_root)).replace("\\", "/")
             except ValueError:
                 url_or_path = str(target)
+
+        source_id = meta.get("source_id") or self.next_id()
+        existing = self.find(source_id)
+        if existing:
+            raise ValueError("{0} 已在库中（状态 {1}），未重复登记".format(
+                source_id, existing.get("status")))
+        duplicate = self.find_by_url(url_or_path)
+        if duplicate:
+            raise ValueError("同一 URL 已登记为 {0}（状态 {1}），未重复登记".format(
+                duplicate.get("source_id"), duplicate.get("status")))
 
         level, reason = guess_level(
             title, kind, url_or_path, meta.get("is_corporate_material"))

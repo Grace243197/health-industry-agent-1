@@ -3,7 +3,7 @@
 > 本文件记录每一轮**实质改动**：改了什么、为什么改、怎么验证、怎么回滚。
 > 详细过程与实测输出在 `docs/` 下对应文档里，这里只留索引与结论。
 
-当前仓库版本：**v9-approval-ui**（2026-12-01）
+当前仓库版本：**v10-runtime-fixes**（2026-12-01）
 
 ---
 
@@ -21,6 +21,47 @@
 | V7 | 2026-11-30 | 无 key 也能跑的五 Agent 链路（harvest/ingest/draft/pipeline）+ 网页链路模式 + PubMed 反爬墙修复 | `docs/v7-pipeline-web-20261130.md` |
 | V8 | 2026-11-30 | 密钥问题结论（三条合法路径）+ `probe_llm` 端点自检 + 脚本链路的驳回回退 | `docs/v8-rollback-llm-probe-20261130.md` |
 | V9 | 2026-12-01 | 人工闸门搬到网页：`/kb` 审批页（批准冻结 / 归档），不需要 key | `docs/v9-approval-ui-20261201.md` |
+| V10 | 2026-12-01 | 修实跑暴露的问题：只冻结本轮来源、URL/PMID 去重、摘要截断、预检标签诚实化、空库自检失败 | `docs/v10-runtime-fixes-20261201.md` |
+
+---
+
+## V10（2026-12-01）逐项说明
+
+### 1. 改了什么
+
+| 路径 | 类型 | 内容 |
+|---|---|---|
+| `research-collector-agent/agent/harvest.py` | 修改 | URL/PMID 去重；PubMed 摘要从结构化标签开始截；元数据页/过短正文判失败 |
+| `research-collector-agent/run_cli.py` | 修改 | `--harvest --json` 机器可读输出；重复跳过统计 |
+| `research-collector-agent/agent/search/free.py` | 修改 | PubMed `sort=relevance`；跨后端按 PMID/DOI 去重 |
+| `knowledge-agent/agent/knowledge.py` | 修改 | 入库时同一 URL 换编号直接拒绝 |
+| `generator-agent/agent/draft.py` | 修改 | 保留换行短句、词边界截断、去段落标签、报告内去重、主题相关性过滤 |
+| `generator-agent/run_cli.py` | 修改 | 双源检查未通过时 `--check` 返回 1 |
+| `verify-agent/precheck.py` | 修改 | `method=rule_overlap`、`independent=false` 并写进报告 |
+| `dispatcher-agent/pipeline.py` | 修改 | 只冻结本轮新采来源；无新增则跳过冻结复用基线；`--json` 解析 |
+| `dispatcher-agent/run_cli.py` | 修改 | 打印本轮来源、重复数、规则抽检说明 |
+| 六个测试文件 | 修改 | 新增 10 个单测（71 → 81） |
+
+### 2. 为什么
+
+实跑发现：冻结会选上一轮 staging（报告跑题）；同一 PMID 被登记成 SRC001/003/006（同一论文当多条证据）；规则预检的 claim 摘自原文，恒 100% 通过；摘要被作者名单挤掉且截断在词中间；空库自检仍打印 `[OK]`。这些让"链路跑通"看起来比实际更可信。
+
+### 3. 怎么验证
+
+- 单测：10+9+17+19+21+5 = **81 全过**。
+- 干净目录首次链路：六段 OK，`本轮来源：SRC001、SRC002`，片段无作者名单、无 `health METHODS:`。
+- 同 query 第二次：`URL/PMID 重复跳过 2 条`、`本轮无新增来源，冻结步骤跳过`；registry `2 条 / 2 个唯一 URL / 0 重复`。
+- 空库 `generator-agent --check`：打印 `[FAIL]` 且退出码非零。
+
+### 4. 怎么回滚
+
+```bash
+git revert <本轮 commit>
+```
+
+运行产物均在 `.gitignore` 内，不需要清理仓库。
+
+详见 `docs/v10-runtime-fixes-20261201.md`。
 
 ---
 

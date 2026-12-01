@@ -25,7 +25,8 @@ from agent.tools import execute
 GENERATED_RE = re.compile(r"已生成：(.+?)(?:（|$)")
 
 
-def _first_staging_id(config, prefer_level="A"):
+def _first_staging_id(config, prefer_level="A", only_ids=None):
+    """取一条 staging。only_ids 给定时只在本轮新采集的编号里选，防止冻结上一轮遗留来源。"""
     registry = config.project_path(
         "KB_REGISTRY", "knowledge-agent/knowledge_base/registry.jsonl")
     if not registry.is_file():
@@ -40,10 +41,26 @@ def _first_staging_id(config, prefer_level="A"):
         except json.JSONDecodeError:
             continue
     staging = [r for r in records if r.get("status") == "staging"]
+    if only_ids is not None:
+        wanted = set(only_ids)
+        staging = [r for r in staging if r.get("source_id") in wanted]
     for record in staging:
         if record.get("evidence_level") == prefer_level:
             return record.get("source_id", "")
     return staging[0].get("source_id", "") if staging else ""
+
+
+def _harvest_payload(stdout):
+    """采集 CLI 的 --json 只打一行；容忍前面混入日志行。"""
+    for line in reversed((stdout or "").strip().splitlines()):
+        line = line.strip()
+        if not (line.startswith("{") and line.endswith("}")):
+            continue
+        try:
+            return json.loads(line)
+        except ValueError:
+            continue
+    return {}
 
 
 CLAIM_ROW = re.compile(r"^\|\s*\d+\s*\|(.+?)\|\s*(SRC\d{3})\s*\|")
@@ -107,12 +124,19 @@ def run_pipeline(config, topic, approve="", limit=3, make_pdf=True):
                       "stderr": outcome["stderr"][:400]})
         return outcome["ok"]
 
-    # 1) 采集
+    # 1) 采集（--json 让调度拿到本轮新来源编号，供冻结与去重核对）
     outcome = execute(config, "采集 Agent", paths["collector"],
-                      ["--harvest", topic, "--limit", str(max(1, limit))])
+                      ["--harvest", topic, "--limit", str(max(1, limit)), "--json"])
     if not record("collect", outcome):
         return {"ok": False, "stage": "collect", "steps": steps,
                 "message": "采集阶段失败，链路中止（不伪造后续产物）"}
+    payload = _harvest_payload(outcome["stdout"])
+    new_ids = [card.get("source_id") for card in payload.get("cards", [])
+               if card.get("source_id")]
+    duplicate_count = len(payload.get("duplicates", []))
+    notes = []
+    if duplicate_count:
+        notes.append("采集阶段 URL/PMID 重复跳过 {0} 条".format(duplicate_count))
 
     # 2) 入库
     outcome = execute(config, "知识库 Agent", paths["knowledge"], ["--ingest"])
@@ -120,18 +144,26 @@ def run_pipeline(config, topic, approve="", limit=3, make_pdf=True):
         return {"ok": False, "stage": "ingest", "steps": steps,
                 "message": "入库阶段失败，链路中止"}
 
-    # 3) 人工冻结（必须显式给批准人）
-    if approve:
-        source_id = _first_staging_id(config)
-        if not source_id:
-            return {"ok": False, "stage": "freeze", "steps": steps,
-                    "message": "没有 staging 条目可冻结"}
+    # 3) 人工冻结（必须显式给批准人；只冻结本轮新采到的条目）
+    source_id = _first_staging_id(config, only_ids=new_ids) if new_ids else ""
+    if not new_ids:
+        steps.append({"stage": "freeze", "ok": True, "returncode": 0,
+                      "stdout": "本轮无新增来源（重复 {0} 条），复用已有 baseline".format(
+                          duplicate_count), "stderr": ""})
+        frozen_id = ""
+        notes.append("本轮无新增来源，冻结步骤跳过并复用已有基线")
+    elif approve and source_id:
         outcome = execute(config, "知识库 Agent", paths["knowledge"],
                           ["--freeze", source_id, "--by", approve])
         if not record("freeze", outcome):
             return {"ok": False, "stage": "freeze", "steps": steps,
                     "message": "冻结被拒绝（人工闸门），链路中止"}
         frozen_id = source_id
+    elif approve:
+        steps.append({"stage": "freeze", "ok": True, "returncode": 0,
+                      "stdout": "本轮新来源均已入库或已冻结，无待冻结 staging", "stderr": ""})
+        frozen_id = ""
+        notes.append("本轮新来源无待冻结条目，复用已有基线")
     else:
         steps.append({"stage": "freeze", "ok": False, "returncode": None,
                       "stdout": "", "stderr": "未提供 --approve，跳过冻结"})
@@ -205,6 +237,7 @@ def run_pipeline(config, topic, approve="", limit=3, make_pdf=True):
     message = "链路完成"
     if remaining:
         message = "二次校验仍驳回（{0}），已停止回退，请人工复核".format("、".join(remaining))
+    notes.append("校验为规则重合度抽检（independent=false），不是独立复核")
 
     return {
         "ok": True,
@@ -218,6 +251,10 @@ def run_pipeline(config, topic, approve="", limit=3, make_pdf=True):
         "rejected": rejected,
         "rolled_back": rolled_back,
         "remaining_rejected": remaining,
+        "new_source_ids": new_ids,
+        "duplicates": duplicate_count,
+        "notes": notes,
+        "rule_precheck": True,
         "message": message,
     }
 

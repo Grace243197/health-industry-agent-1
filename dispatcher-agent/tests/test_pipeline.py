@@ -11,8 +11,8 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 from agent.config import Config                         # noqa: E402
-from pipeline import (_count_verdicts, _first_staging_id, _plan_rollback,   # noqa: E402
-                      _prepare_verification)
+from pipeline import (_count_verdicts, _first_staging_id, _harvest_payload,   # noqa: E402
+                      _plan_rollback, _prepare_verification)
 
 
 class PipelineHelpers(unittest.TestCase):
@@ -48,6 +48,25 @@ class PipelineHelpers(unittest.TestCase):
     def test_no_staging(self):
         self._write_registry([{"source_id": "SRC001", "status": "frozen"}])
         self.assertEqual(_first_staging_id(self.config), "")
+
+    def test_only_ids_ignores_stale_staging(self):
+        """只看本轮新采集的编号，上一轮遗留的 staging 不能被冻结。"""
+        self._write_registry([
+            {"source_id": "SRC005", "status": "staging", "evidence_level": "A"},
+            {"source_id": "SRC006", "status": "staging", "evidence_level": "C"},
+        ])
+        self.assertEqual(_first_staging_id(self.config, only_ids=["SRC006"]), "SRC006")
+        self.assertEqual(_first_staging_id(self.config, only_ids=["SRC999"]), "")
+
+    def test_harvest_payload_takes_last_json_line(self):
+        stdout = "\n".join([
+            "脚本模式采集：x",
+            '{"cards": [{"source_id": "SRC001"}], "duplicates": []}',
+            "共保存 1 份来源卡。",
+        ])
+        payload = _harvest_payload(stdout)
+        self.assertEqual(payload["cards"][0]["source_id"], "SRC001")
+        self.assertEqual(_harvest_payload("no json here"), {})
 
     def test_count_verdicts(self):
         results = [

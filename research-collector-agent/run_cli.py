@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -66,6 +67,8 @@ def main() -> int:
     parser.add_argument("--harvest", default=None,
                         help="脚本模式采集：检索 + 抓原文 + 写来源卡（不使用模型）")
     parser.add_argument("--limit", type=int, default=3, help="--harvest 最多保存几份来源卡")
+    parser.add_argument("--json", action="store_true",
+                        help="--harvest 时只输出一行 JSON（供调度解析本轮来源编号）")
     parser.add_argument("--offline", action="store_true", help="强制离线假模型")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
@@ -76,18 +79,24 @@ def main() -> int:
     if args.harvest:
         from agent.harvest import harvest
         config = Config()
-        print("脚本模式采集：{0}（后端 {1}）".format(args.harvest, config.search_backend))
+        if not args.json:
+            print("脚本模式采集：{0}（后端 {1}）".format(args.harvest, config.search_backend))
         outcome = harvest(config, args.harvest, args.limit)
+        if args.json:
+            print(json.dumps(outcome, ensure_ascii=False))
+            return 0 if (outcome["cards"] or outcome["duplicates"]) else 1
         for card in outcome["cards"]:
             print("  [+] {0} {1}（{2} 字符）{3}".format(
                 card["source_id"], card["title"][:50], card["chars"], card["url"]))
+        for item in outcome["duplicates"]:
+            print("  [=] 已存在，跳过 {0}（{1}）".format(item["url"], item["existing"]))
         for item in outcome["failed"]:
             print("  [-] 抓取失败 {0}：{1}".format(item["url"], item["reason"]))
         for error in outcome["search_errors"]:
             print("  [!] 检索源告警：{0}".format(error))
-        print("共保存 {0} 份来源卡，失败 {1} 条。".format(
-            len(outcome["cards"]), len(outcome["failed"])))
-        return 0 if outcome["cards"] else 1
+        print("新增 {0} 份来源卡，URL 重复跳过 {1} 条，失败 {2} 条。".format(
+            len(outcome["cards"]), len(outcome["duplicates"]), len(outcome["failed"])))
+        return 0 if (outcome["cards"] or outcome["duplicates"]) else 1
 
     if not args.task:
         parser.print_help()

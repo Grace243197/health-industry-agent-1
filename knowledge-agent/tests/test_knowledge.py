@@ -61,7 +61,8 @@ class KnowledgeBaseTests(unittest.TestCase):
         (sources / "SRC001.md").write_text(CARD, encoding="utf-8")
         (sources / "SRC007.md").write_text(PAPER, encoding="utf-8")
         (sources / "SRC002.md").write_text(CARD.replace("SRC001", "SRC002").replace(
-            "澜猫睡眠X8产品手册", "另一份睡眠宣传页"), encoding="utf-8")
+            "澜猫睡眠X8产品手册", "另一份睡眠宣传页").replace(
+            "https://example.com/manual", "https://example.com/manual-2"), encoding="utf-8")
         (sources / "SRC005.md").write_text(W2_CARD, encoding="utf-8")
 
         self.config = Config(
@@ -111,6 +112,16 @@ class KnowledgeBaseTests(unittest.TestCase):
         self.kb.preprocess("research-collector-agent/sources/SRC001.md")
         with self.assertRaises(ValueError):
             self.kb.preprocess("research-collector-agent/sources/SRC001.md")
+
+    def test_same_url_different_id_rejected(self):
+        """同一篇论文换了编号（如重复采集）不能再登记一条。"""
+        sources = self.root / "research-collector-agent" / "sources"
+        self.kb.preprocess("research-collector-agent/sources/SRC007.md")
+        (sources / "SRC008.md").write_text(
+            PAPER.replace("SRC007", "SRC008"), encoding="utf-8")
+        with self.assertRaises(ValueError) as caught:
+            self.kb.preprocess("research-collector-agent/sources/SRC008.md")
+        self.assertIn("同一 URL", str(caught.exception))
 
     # ---------------------------------------------------- 人工闸门
     def test_freeze_without_approver_rejected(self):

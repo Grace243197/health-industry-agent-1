@@ -35,12 +35,35 @@ def _short(text, limit=200):
     return text[:limit]
 
 
+def _dedupe_key(url: str) -> str:
+    match = re.search(r"(?:pubmed\.ncbi\.nlm\.nih\.gov|europepmc\.org/article/MED)/(\d+)",
+                      url or "")
+    if match:
+        return "pmid:" + match.group(1)
+    match = re.search(r"doi\.org/(10\.\S+)", url or "")
+    if match:
+        return "doi:" + match.group(1).lower()
+    return (url or "").rstrip("/").lower()
+
+
+def _dedupe(items):
+    """PubMed / Europe PMC / OpenAlex 常返回同一篇，按 PMID·DOI 合并。"""
+    seen, unique = set(), []
+    for item in items:
+        key = _dedupe_key(item.get("url", ""))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
+
+
 # ------------------------------------------------------------ 各来源
 def _pubmed(query, top_k, timeout):
     base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
     q = urllib.parse.quote(query)
-    found = _get_json("{0}/esearch.fcgi?db=pubmed&retmode=json&retmax={1}&term={2}".format(
-        base, top_k, q), timeout)
+    found = _get_json("{0}/esearch.fcgi?db=pubmed&retmode=json&sort=relevance"
+                      "&retmax={1}&term={2}".format(base, top_k, q), timeout)
     ids = ((found.get("esearchresult") or {}).get("idlist") or [])[:top_k]
     if not ids:
         return [], None
@@ -151,4 +174,4 @@ def search(query, top_k, timeout):
         if error:
             errors.append("{0}: {1}".format(name, error))
         items.extend(found)
-    return items, errors
+    return _dedupe(items), errors

@@ -43,6 +43,91 @@ def _load_records(config):
 
 SECTION_MARKERS = ("## 原文摘录", "## 关键观点", "## 原文（逐字保留", "## 原文(逐字保留",
                    "abstract", "summary")
+SECTION_LABELS = ("background", "objective", "objectives", "methods", "method",
+                  "results", "conclusions", "conclusion", "importance", "purpose",
+                  "aim", "design", "setting", "participants", "interventions",
+                  "measurements", "study selection", "data sources",
+                  "study appraisal", "data extraction", "limitations", "findings",
+                  "interpretation", "funding", "rationale", "context")
+TERMINAL = re.compile(r"[.!?。！？:：;；\)]$")
+NOISE_PREFIXES = ("collaborators:", "author information:", "pmid:", "doi:",
+                  "conflict of interest", "funding", "copyright", "©", "keywords:")
+
+
+def _clip(text: str, limit: int) -> str:
+    """按词边界截断并加省略号，避免把单词/括号切成半截。"""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    window = text[:limit]
+    cut = max(window.rfind(" "), window.rfind("，"), window.rfind(","),
+              window.rfind("；"), window.rfind(";"))
+    if cut < int(limit * 0.6):
+        cut = limit
+    return window[:cut].rstrip(" ，,；;") + "…"
+
+
+def _normalize_url(url: str) -> str:
+    value = (url or "").strip()
+    if not value:
+        return ""
+    match = re.search(r"(?:pubmed\.ncbi\.nlm\.nih\.gov|europepmc\.org/article/MED)/(\d+)", value)
+    if match:
+        return "pmid:" + match.group(1)
+    match = re.search(r"doi\.org/(10\.\S+)", value)
+    if match:
+        return "doi:" + match.group(1).lower()
+    return value.rstrip("/").lower()
+
+
+def _topic_terms(topic: str) -> set:
+    terms = set()
+    for word in re.findall(r"[A-Za-z]{3,}", topic or ""):
+        terms.add(word.lower())
+    for run in re.findall(r"[\u4e00-\u9fff]{2,}", topic or ""):
+        if len(run) <= 6:
+            terms.add(run)
+        for index in range(len(run) - 1):
+            terms.add(run[index:index + 2])
+    return terms
+
+
+def _dedupe_records(records) -> list:
+    """按 URL/PMID 合并重复登记，保留 frozen 优先、等级高、编号小的一条。"""
+    order, best = [], {}
+    for record in records:
+        key = _normalize_url(record.get("url_or_path", "")) or (
+            "id:" + str(record.get("source_id", "")))
+        if key not in best:
+            best[key] = record
+            order.append(key)
+            continue
+        current = best[key]
+        candidate_key = (record.get("status") != "frozen",
+                         LEVEL_ORDER.get(record.get("evidence_level"), 9),
+                         record.get("source_id", ""))
+        current_key = (current.get("status") != "frozen",
+                       LEVEL_ORDER.get(current.get("evidence_level"), 9),
+                       current.get("source_id", ""))
+        if candidate_key < current_key:
+            best[key] = record
+    return [best[key] for key in order]
+
+
+def _relevant(items, topic: str) -> list:
+    """按主题词过滤跑题来源；无法判断相关性时宁可不删。"""
+    terms = _topic_terms(topic)
+    if not terms or not items:
+        return items
+    scored = []
+    for item in items:
+        blob = item.get("haystack") or (
+            item.get("title", "") + " " + item.get("snippet", "")).lower()
+        scored.append((item, len({term for term in terms if term in blob})))
+    if max(score for _, score in scored) < 2:
+        return items
+    kept = [item for item, score in scored if score >= 2]
+    return kept or items
 
 
 def _snippet(text: str, limit: int = 220) -> str:
@@ -85,7 +170,10 @@ def _snippet(text: str, limit: int = 220) -> str:
             continue
         cleaned = re.sub(r"^[-*]\s+", "", line)
         cleaned = re.sub(r"\*\*|__|`", "", cleaned)
-        if len(cleaned) >= 20:
+        if cleaned.lower().startswith(NOISE_PREFIXES):
+            continue
+        # 硬换行后的短行（如 "outcomes."）是上一句的续行，不能当噪声丢掉
+        if len(cleaned) >= 20 or (prose and not TERMINAL.search(prose[-1])):
             prose.append(cleaned)
         if sum(len(item) for item in prose) > 1200:
             break
@@ -94,12 +182,17 @@ def _snippet(text: str, limit: int = 220) -> str:
 
     body = re.sub(r"\s+", " ", " ".join(prose)).strip()
     sentences = re.split(r"(?<=[.!?。！？])\s*", body)
-    usable = [s.strip() for s in sentences
-              if len(s.strip()) >= 40 and "doi:" not in s.lower()
-              and "copyright" not in s.lower()]
+    usable = []
+    for sentence in sentences:
+        sentence = sentence.strip()
+        sentence = re.sub(r"^(?:{0})\s*[:：]\s*".format("|".join(SECTION_LABELS)),
+                          "", sentence, flags=re.IGNORECASE)
+        if (len(sentence) >= 40 and "doi:" not in sentence.lower()
+                and "copyright" not in sentence.lower()):
+            usable.append(sentence)
     if usable:
-        return max(usable, key=len)[:limit]
-    return body[:limit]
+        return _clip(max(usable, key=len), limit)
+    return _clip(body, limit)
 
 
 def draft_report(config, topic: str = "", limit: int = 8, exclude=None) -> dict:
@@ -114,6 +207,9 @@ def draft_report(config, topic: str = "", limit: int = 8, exclude=None) -> dict:
                if r.get("status") in ("frozen", "staging")]
     if not records:
         return {"ok": False, "message": "registry 里没有 frozen / staging 条目，先跑知识库入库"}
+    raw_count = len(records)
+    records = _dedupe_records(records)
+    duplicates_removed = raw_count - len(records)
 
     items = []
     for record in records:
@@ -122,16 +218,20 @@ def draft_report(config, topic: str = "", limit: int = 8, exclude=None) -> dict:
         path = kb_root / record.get("path", "")
         if not path.is_file():
             continue
+        text = path.read_text(encoding="utf-8", errors="replace")
         items.append({
             "source_id": record.get("source_id"),
             "title": record.get("title", ""),
             "level": record.get("evidence_level", "C"),
             "status": record.get("status"),
-            "snippet": _snippet(path.read_text(encoding="utf-8", errors="replace")),
+            "snippet": _snippet(text),
+            "haystack": (record.get("title", "") + " " + text).lower(),
         })
     # 可信的排前面：frozen 优先，其次 A→C
     items.sort(key=lambda i: (i["status"] != "frozen", LEVEL_ORDER.get(i["level"], 9)))
-    items = [i for i in items if i["snippet"]][:limit]
+    items = [i for i in items if i["snippet"]]
+    items = _relevant(items, topic)
+    items = items[:limit]
     if not items:
         return {"ok": False, "message": "所有条目都没抽出可引用片段"}
 
@@ -146,10 +246,15 @@ def draft_report(config, topic: str = "", limit: int = 8, exclude=None) -> dict:
         "> 生成时间：{0} ｜ 引用条目：{1}（frozen {2} / staging {3}）".format(
             stamp.strftime("%Y-%m-%d %H:%M"), len(items), frozen, staging),
         "> 生成方式：**规则模板（未调用模型）**，只做原文要点选取与出处标注，不做推理。",
+    ]
+    if duplicates_removed:
+        lines.append("> 去重：按 URL/PMID 合并 {0} 条重复登记（去重前 {1} 条）。".format(
+            duplicates_removed, raw_count))
+    lines.extend([
         "",
         "## 一、结论要点",
         "",
-    ]
+    ])
     for item in items[:6]:
         lines.append("- {0} [{1} | {2}]".format(item["snippet"], item["source_id"], item["level"]))
 
@@ -190,4 +295,5 @@ def draft_report(config, topic: str = "", limit: int = 8, exclude=None) -> dict:
     path.write_text(markdown, encoding="utf-8")
 
     return {"ok": True, "path": str(path), "markdown": markdown,
-            "items": len(items), "frozen": frozen, "staging": staging}
+            "items": len(items), "frozen": frozen, "staging": staging,
+            "duplicates_removed": duplicates_removed}

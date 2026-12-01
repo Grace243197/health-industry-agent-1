@@ -26,6 +26,23 @@ EXCERPT_CHARS = 4000
 PUBMED_RE = re.compile(r"pubmed\.ncbi\.nlm\.nih\.gov/(\d+)")
 WALL_HINTS = ("cookies must be enabled", "enable cookies", "access denied",
               "403 forbidden", "captcha")
+URL_LINE_RE = re.compile(r"^\s*-\s*url_or_path\s*[:：]\s*(\S+)",
+                         re.MULTILINE | re.IGNORECASE)
+ID_LINE_RE = re.compile(r"^\s*-\s*source_id\s*[:：]\s*(SRC\d+)",
+                        re.MULTILINE | re.IGNORECASE)
+
+
+ABSTRACT_START_RE = re.compile(
+    r"(?im)^\s*(BACKGROUND|OBJECTIVE|OBJECTIVES|IMPORTANCE|INTRODUCTION|PURPOSE|"
+    r"AIM|CONTEXT|RATIONALE)\s*:")
+
+
+def _trim_to_abstract(text: str) -> str:
+    """PubMed 的 efetch 先列作者/协作组；从结构化摘要标签开始截，避免摘要被挤掉。"""
+    match = ABSTRACT_START_RE.search(text)
+    if match:
+        return text[match.start():].strip()
+    return text.strip()
 
 
 def _pubmed_abstract(pmid: str, timeout: int):
@@ -40,7 +57,7 @@ def _pubmed_abstract(pmid: str, timeout: int):
     if len(text.strip()) < 100:
         raise ValueError("E-utilities 没有返回摘要")
     return {"url": "https://pubmed.ncbi.nlm.nih.gov/{0}/".format(pmid),
-            "kind": "PubMed 摘要", "text": text,
+            "kind": "PubMed 摘要", "text": _trim_to_abstract(text),
             "fetched_at": _now()}
 
 
@@ -57,7 +74,10 @@ def _fetch(item, timeout):
 
     fetched = fetch_url(url, timeout=timeout)
     lowered = fetched["text"][:400].lower()
-    if len(fetched["text"].strip()) < 200 and any(h in lowered for h in WALL_HINTS):
+    if len(fetched["text"].strip()) < 200:
+        raise ValueError("正文过短（{0} 字符），疑似元数据页或反爬墙，未入库".format(
+            len(fetched["text"].strip())))
+    if any(h in lowered for h in WALL_HINTS):
         raise ValueError("被网站反爬拦截（cookie wall），未取得原文")
     return fetched
 
@@ -76,8 +96,46 @@ def _looks_corporate(title: str, url: str) -> bool:
     return any(hint in blob for hint in CORPORATE_HINTS)
 
 
+def normalize_url(url: str) -> str:
+    """URL 去重键：忽略大小写站点、末尾斜杠和查询串，PMID/DOI 归一。"""
+    value = (url or "").strip()
+    if not value:
+        return ""
+    match = re.search(r"pubmed\.ncbi\.nlm\.nih\.gov/(\d+)", value)
+    if match:
+        return "pmid:" + match.group(1)
+    match = re.search(r"europepmc\.org/article/MED/(\d+)", value)
+    if match:
+        return "pmid:" + match.group(1)
+    match = re.search(r"doi\.org/(10\.\S+)", value)
+    if match:
+        return "doi:" + match.group(1).lower()
+    parsed = urllib.parse.urlsplit(value)
+    host = parsed.netloc.lower()
+    path = parsed.path.rstrip("/")
+    return (host + path) if host else value.lower()
+
+
+def known_urls(sources_dir: Path) -> dict:
+    """已有来源卡里的 URL → source_id，用于跨轮去重。"""
+    known = {}
+    for path in sorted(Path(sources_dir).glob("SRC*.md")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        url_match = URL_LINE_RE.search(text)
+        if not url_match:
+            continue
+        id_match = ID_LINE_RE.search(text)
+        known[normalize_url(url_match.group(1))] = (
+            id_match.group(1) if id_match else path.stem)
+    return known
+
+
 def harvest(config, query: str, limit: int = 3) -> dict:
-    """检索 + 抓取 + 写来源卡。返回 {"cards": [...], "failed": [...], "search_errors": [...]}"""
+    """检索 + 抓取 + 写来源卡。
+
+    返回 {"cards", "failed", "duplicates", "search_errors"}；同一 URL/PMID
+    已存在时不再新建编号，记入 duplicates。
+    """
     sources_dir = Path(config.workspace)
     sources_dir.mkdir(parents=True, exist_ok=True)
 
@@ -85,16 +143,26 @@ def harvest(config, query: str, limit: int = 3) -> dict:
         query, max(limit * 2, 4), config.search_backend, config.search_timeout,
         api_key=config.api_key, model=config.model)
 
-    cards, failed = [], []
+    known = known_urls(sources_dir)
+    cards, failed, duplicates = [], [], []
     for item in results:
         if len(cards) >= limit:
             break
         url = item.get("url", "")
+        key = normalize_url(url)
+        if key and key in known:
+            duplicates.append({"url": url, "existing": known[key]})
+            continue
         try:
             fetched = _fetch(item, config.search_timeout)
         except Exception as exc:                                  # noqa: BLE001
             failed.append({"url": url, "reason": "{0}: {1}".format(
                 type(exc).__name__, str(exc)[:120])})
+            continue
+
+        key = normalize_url(fetched["url"])
+        if key and key in known:
+            duplicates.append({"url": fetched["url"], "existing": known[key]})
             continue
 
         sid = _next_id(sources_dir)
@@ -121,7 +189,9 @@ def harvest(config, query: str, limit: int = 3) -> dict:
         ])
         path = sources_dir / "{0}.md".format(sid)
         path.write_text(card, encoding="utf-8")
+        known[key] = sid
         cards.append({"source_id": sid, "title": title, "url": fetched["url"],
                       "chars": len(fetched["text"]), "path": str(path)})
 
-    return {"cards": cards, "failed": failed, "search_errors": search_errors}
+    return {"cards": cards, "failed": failed, "duplicates": duplicates,
+            "search_errors": search_errors}

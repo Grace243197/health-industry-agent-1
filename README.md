@@ -1,5 +1,7 @@
 # general-domain-research-multi-agent-tool（睡眠健康 · 睡眠监测）
 
+> **V10（2026-12-01）**：修实跑暴露的问题 —— 调度**只冻结本轮新采来源**（此前会冻结上一轮遗留条目，导致报告跑题）；采集与入库按 **URL/PMID 去重**（此前同一篇论文会有多个编号）；报告按 URL 合并重复证据并按主题过滤跑题来源；摘要从结构化标签开始截、按词边界省略；规则预检显式标注 `independent=false`；空库时生成 Agent 自检返回失败。单测 71 → 81。详见 `docs/v10-runtime-fixes-20261201.md`。
+>
 > **V9（2026-12-01）**：把**人工闸门搬到网页** —— 新增 `/kb` 审批页：staging 条目上直接「批准冻结」（批准人必填），也可归档；批准后 registry 变成 `frozen + approved_by + 版本+1`。网页不直接改文件，所有写操作都走 `knowledge-agent/run_cli.py`；非法 source_id 直接拦。单测 66 → 71（新增网页层 5 个）。详见 `docs/v9-approval-ui-20261201.md`。
 >
 > **V8（2026-11-30）**：补上"密钥到底怎么解决"的答案 —— 新增 `tools/probe_llm.py`（端点自检，密钥打码，无 key 时给出三条合法路径：百炼额度 / 本机 Ollama / 规则模式），并把"校验驳回自动回退一次"从模型模式补到脚本链路（`--precheck --json` + `--draft --exclude` + pipeline 回退）。单测 63 → 66。详见 `docs/v8-rollback-llm-probe-20261130.md`。
@@ -101,7 +103,7 @@
 python tools/sync_core.py --check
 cd research-collector-agent && python run_cli.py --check
 cd verify-agent && python run_cli.py --check && python run_cli.py --precheck
-cd generator-agent && python run_cli.py --check
+cd generator-agent && python run_cli.py --check   # 空库时会 FAIL：需先跑一次 --pipeline 生成基线
 cd dispatcher-agent && python run_cli.py --check
 cd knowledge-agent && python run_cli.py --check
 cd knowledge-agent && python run_cli.py --task "把 SRC007 冻结进基线库，批准人：张三"

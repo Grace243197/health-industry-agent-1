@@ -96,6 +96,10 @@ def main() -> int:
             return 3
         print("\n报告：{0}".format(outcome["report_md"]))
         print("PDF ：{0}".format(outcome["report_pdf"] or "（未生成）"))
+        if outcome.get("new_source_ids"):
+            print("本轮来源：{0}".format("、".join(outcome["new_source_ids"])))
+        for note in outcome.get("notes", []):
+            print("说明：{0}".format(note))
         if outcome["verdicts"]:
             print("预检分布：{0}".format(outcome["verdicts"]))
         return 0

@@ -72,6 +72,12 @@ class RedTeamPrecheck(unittest.TestCase):
                              "source_ids": ["SRC999"]}, empty)
         self.assertEqual(outcome["verdict"], "insufficient")
 
+    def test_result_is_labeled_as_rule_only(self):
+        outcome = check_one({"claim_id": "T", "statement": "anything",
+                             "source_ids": ["SRC999"]}, self.sources)
+        self.assertEqual(outcome["method"], "rule_overlap")
+        self.assertFalse(outcome["independent"])
+
     def test_json_loader_reads_w2_format(self):
         claims_dir = Path(self.temp.name) / "claims"
         claims_dir.mkdir()

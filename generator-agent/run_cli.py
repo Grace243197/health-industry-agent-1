@@ -66,6 +66,10 @@ def do_check() -> int:
         for item in problems:
             print("  - " + item)
         return 1
+    if not ok:
+        print("\n[FAIL] 双源检查未通过：缺固化基线或来源卡。"
+              "先跑一次 --pipeline / 采集与冻结，再生成。")
+        return 1
     print("\n[OK] 自检通过（未联网、未消耗额度）。")
     return 0
 

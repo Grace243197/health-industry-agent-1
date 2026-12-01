@@ -89,7 +89,8 @@ def check_one(claim: dict, sources_dir: Path) -> dict:
 
     if not source_text.strip():
         return {"verdict": "insufficient", "reason": "找不到对应原文",
-                "coverage": 0.0, "missing_numbers": []}
+                "coverage": 0.0, "missing_numbers": [],
+                "method": "rule_overlap", "independent": False}
 
     # 先去掉 SRC001 这类编号，免得把来源编号当成"数字证据"
     cleaned = re.sub(r"SRC\d+", " ", statement)
@@ -112,7 +113,8 @@ def check_one(claim: dict, sources_dir: Path) -> dict:
         verdict, reason = "insufficient", "原文重合度仅 {0:.0%}".format(coverage)
 
     return {"verdict": verdict, "reason": reason,
-            "coverage": round(coverage, 2), "missing_numbers": missing_numbers}
+            "coverage": round(coverage, 2), "missing_numbers": missing_numbers,
+            "method": "rule_overlap", "independent": False}
 
 
 def run(claims_dir: Path, sources_dir: Path, out_dir: Path) -> list:
@@ -132,6 +134,7 @@ def run(claims_dir: Path, sources_dir: Path, out_dir: Path) -> list:
         "> 生成时间：{0}".format(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
         "> 说明：本报告只做「数字是否出现 + 措辞重合度」的确定性预检，"
         "用于排序与筛查，不能替代校验官的最终 verdict。",
+        "> 独立性：false（规则重合度抽检，不是独立复核；同文摘抄必然接近 100%）。",
         "",
         "| claim_id | 预检结论 | 重合度 | 原文 | 理由 |",
         "| --- | --- | --- | --- | --- |",
