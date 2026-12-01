@@ -1,5 +1,7 @@
 # general-domain-research-multi-agent-tool（睡眠健康 · 睡眠监测）
 
+> **V9（2026-12-01）**：把**人工闸门搬到网页** —— 新增 `/kb` 审批页：staging 条目上直接「批准冻结」（批准人必填），也可归档；批准后 registry 变成 `frozen + approved_by + 版本+1`。网页不直接改文件，所有写操作都走 `knowledge-agent/run_cli.py`；非法 source_id 直接拦。单测 66 → 71（新增网页层 5 个）。详见 `docs/v9-approval-ui-20261201.md`。
+>
 > **V8（2026-11-30）**：补上"密钥到底怎么解决"的答案 —— 新增 `tools/probe_llm.py`（端点自检，密钥打码，无 key 时给出三条合法路径：百炼额度 / 本机 Ollama / 规则模式），并把"校验驳回自动回退一次"从模型模式补到脚本链路（`--precheck --json` + `--draft --exclude` + pipeline 回退）。单测 63 → 66。详见 `docs/v8-rollback-llm-probe-20261130.md`。
 >
 > **V7（2026-11-30）**：**没有 API key 也能跑通整条链**。新增四个脚本模式：采集 `--harvest`（真实检索+抓原文+落来源卡，PubMed 走 E-utilities 并识别反爬墙）、知识库 `--ingest` / `--freeze --by`、生成 `--draft`（规则模板，明确标注未调用模型）、调度 `--pipeline`（串起四段+校验+PDF）。网页首页加了「五 Agent 链路」开关。单测 52 → 63。详见 `docs/v7-pipeline-web-20261130.md`。
@@ -131,7 +133,7 @@ cd dispatcher-agent && python run_cli.py --task "调研成人睡眠监测行业"
 | `tools/probe_llm.py` | 探针：模型端点自检（百炼 / Ollama / 任意 OpenAI 兼容），密钥打码，无 key 时给合法路径 |
 | `tools/ask_report.py` | 问答：问题 → 本地检索证据 → 答案 → `output/<时间戳>_report.md/.pdf` |
 | `tools/report_pdf.py` | 排版：Markdown 报告转 PDF（自动找中文字体，可用 `REPORT_FONT` 指定） |
-| `tools/web_ui.py` | 网页窗口：提问、看答案与证据表、点按钮下载 PDF（标准库，只监听本机） |
+| `tools/web_ui.py` | 网页窗口：提问、看答案与证据表、下载 PDF；另有 `/kb` 审批页（批准冻结 / 归档） |
 
 ## 快速演示：问一句，下载 PDF
 

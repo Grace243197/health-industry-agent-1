@@ -21,15 +21,20 @@ from __future__ import annotations
 
 import argparse
 import html
+import json
+import os
 import re
+import subprocess
 import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from ask_report import OUTPUT, answer_question
+from ask_report import OUTPUT, ROOT, answer_question
 
 FILE_PATTERN = re.compile(r"^\d{8}-\d{6}_report\.(pdf|md)$")
+KNOWLEDGE_CLI = ROOT / "knowledge-agent" / "run_cli.py"
+KB_REGISTRY = ROOT / "knowledge-agent" / "knowledge_base" / "registry.jsonl"
 
 STYLE = """
 :root { color-scheme: light; }
@@ -64,6 +69,9 @@ th { color: #6b7280; font-weight: 600; }
 .opt { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #374151; }
 .opt input[type=text] { padding: 8px 10px; font-size: 13px; border: 1px solid #d1d5db; border-radius: 6px; width: 140px; }
 .row { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; width: 100%; margin-top: 10px; }
+.mini { width: 96px; padding: 5px 8px; font-size: 12px; border: 1px solid #d1d5db; border-radius: 6px; }
+.tiny { padding: 5px 10px; font-size: 12px; margin: 0; }
+pre.answer { background: #f8fafc; border: 1px solid #eef2f7; border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
 ul.recent { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 ul.recent a { color: #2563eb; text-decoration: none; }
 footer { color: #9ca3af; font-size: 12px; margin-top: 28px; text-align: center; }
@@ -91,6 +99,88 @@ def recent_reports(limit: int = 8) -> str:
     return '<ul class="recent">{0}</ul>'.format(items)
 
 
+def load_kb_records() -> list:
+    if not KB_REGISTRY.is_file():
+        return []
+    records = []
+    for line in KB_REGISTRY.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return records
+
+
+def kb_page(message: str = "", ok: bool = True) -> bytes:
+    """知识库审批页：把 staging 条目批准冻结 / 归档。"""
+    records = load_kb_records()
+    head = "<h1>知识库审批</h1><p class='sub'>staging 是临时素材；冻结进 frozen 需要人工批准，批准后只读。</p>"
+
+    if not records:
+        body = head + """
+<div class="card">
+  <p class="empty">知识库还没有条目。先跑一次采集与入库：</p>
+  <pre class="answer">cd dispatcher-agent
+python run_cli.py --pipeline "CPAP adherence" --approve 张三</pre>
+  <a class="btn ghost" href="/">返回</a>
+</div>"""
+        return page("知识库审批", body)
+
+    counts = {}
+    for record in records:
+        status = record.get("status", "?")
+        counts[status] = counts.get(status, 0) + 1
+    stats = "，".join("{0} {1}".format(key, value) for key, value in sorted(counts.items()))
+
+    order = {"staging": 0, "frozen": 1, "archived": 2}
+    rows = []
+    for record in sorted(records, key=lambda r: (order.get(r.get("status"), 9),
+                                                 r.get("source_id", ""))):
+        sid = html.escape(record.get("source_id", ""))
+        status = record.get("status", "?")
+        actions = []
+        if status == "staging":
+            actions.append(
+                '<form method="post" action="/kb/freeze" style="display:flex;gap:6px;margin:0">'
+                '<input type="hidden" name="source_id" value="{0}">'
+                '<input class="mini" type="text" name="approved_by" placeholder="批准人" required>'
+                '<button class="btn tiny" type="submit">批准冻结</button></form>'.format(sid))
+        if status in ("staging", "frozen"):
+            actions.append(
+                '<form method="post" action="/kb/archive" style="margin:6px 0 0">'
+                '<input type="hidden" name="source_id" value="{0}">'
+                '<button class="btn ghost tiny" type="submit">归档</button></form>'.format(sid))
+        rows.append(
+            "<tr><td>{0}</td><td>{1}</td><td><span class='tag {2}'>{2}</span></td>"
+            "<td>{3}</td><td>{4}</td><td>{5}</td></tr>".format(
+                sid, html.escape(record.get("title", "")[:48]),
+                html.escape(record.get("evidence_level", "C")),
+                html.escape(status), record.get("version", 1),
+                "".join(actions) or '<span class="empty">—</span>'))
+
+    notice = ""
+    if message:
+        color = "#065f46" if ok else "#b91c1c"
+        notice = "<div class='card' style='color:{0}'>{1}</div>".format(
+            color, html.escape(message))
+
+    body = head + """
+{notice}
+<div class="card">
+  <strong style="font-size:14px">共 {n} 条（{stats}）</strong>
+  <table>
+    <thead><tr><th>source_id</th><th>标题</th><th>等级</th><th>状态</th><th>版本</th><th>操作</th></tr></thead>
+    <tbody>{rows}</tbody>
+  </table>
+</div>
+<div class="card"><a class="btn ghost" href="/">返回提问页</a></div>""".format(
+        notice=notice, n=len(records), stats=html.escape(stats), rows="".join(rows))
+    return page("知识库审批", body)
+
+
 def home(error: str = "") -> bytes:
     error_html = '<p style="color:#b91c1c;font-size:13px">{0}</p>'.format(html.escape(error)) if error else ""
     body = """
@@ -115,6 +205,11 @@ def home(error: str = "") -> bytes:
 <div class="card">
   <strong style="font-size:14px">最近的报告</strong>
   {recent}
+</div>
+<div class="card">
+  <strong style="font-size:14px">知识库审批</strong>
+  <p class="empty" style="margin:6px 0 10px">查看 staging / frozen 条目，批准冻结或归档（冻结必须填批准人）。</p>
+  <a class="btn ghost" href="/kb">进入审批页</a>
 </div>""".format(error=error_html, recent=recent_reports())
     return page("睡眠监测调研 · 提问与报告", body)
 
@@ -207,6 +302,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/":
             return self._send(home())
 
+        if parsed.path == "/kb":
+            return self._send(kb_page())
+
         if parsed.path == "/health":
             return self._send(b'{"status":"ok"}', content_type="application/json")
 
@@ -238,7 +336,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------- POST
     def do_POST(self):                                       # noqa: N802
-        if urllib.parse.urlparse(self.path).path != "/ask":
+        path = urllib.parse.urlparse(self.path).path
+
+        if path in ("/kb/freeze", "/kb/archive"):
+            return self._kb_action("freeze" if path.endswith("freeze") else "archive")
+
+        if path != "/ask":
             return self._send(page("404", "<h1>404</h1>"), status=404)
 
         try:
@@ -265,6 +368,39 @@ class Handler(BaseHTTPRequestHandler):
             )
 
         return self._send(result_page(result))
+
+    def _kb_action(self, action: str):
+        """审批操作统一走 knowledge-agent 的 run_cli，不在网页里直接改文件。"""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        fields = urllib.parse.parse_qs(
+            self.rfile.read(length).decode("utf-8", errors="replace"))
+        source_id = (fields.get("source_id") or [""])[0].strip()
+        approver = (fields.get("approved_by") or [""])[0].strip()
+
+        if not re.fullmatch(r"SRC\d{3}", source_id):
+            return self._send(kb_page("source_id 不合法：{0}".format(source_id), False),
+                              status=400)
+        if not KNOWLEDGE_CLI.is_file():
+            return self._send(kb_page("知识库入口不存在：{0}".format(KNOWLEDGE_CLI), False),
+                              status=500)
+
+        command = [sys.executable, str(KNOWLEDGE_CLI)]
+        if action == "freeze":
+            command += ["--freeze", source_id, "--by", approver]
+        else:
+            command += ["--archive", source_id]
+
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace",
+                                   cwd=str(ROOT), env=env, timeout=60)
+        message = (completed.stdout or completed.stderr or "").strip() or "（无输出）"
+        ok = completed.returncode == 0
+        return self._send(kb_page(message, ok), status=200 if ok else 400)
 
 
 def main() -> int:

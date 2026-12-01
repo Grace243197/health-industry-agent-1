@@ -76,6 +76,8 @@ def main() -> int:
                         help="脚本模式：把采集 Agent 的来源卡全部预处理进 staging（不使用模型）")
     parser.add_argument("--freeze", default=None,
                         help="脚本模式：冻结指定 source_id（必须同时给 --by）")
+    parser.add_argument("--archive", default=None,
+                        help="脚本模式：归档指定 source_id")
     parser.add_argument("--by", default="", help="批准人姓名，--freeze 时必填")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--verbose", action="store_true")
@@ -97,6 +99,20 @@ def main() -> int:
         record = outcome["record"]
         print("已冻结 {0}（approved_by={1}，v{2}）".format(
             record["source_id"], record["approved_by"], record["version"]))
+        return 0
+
+    if args.archive:
+        config = Config()
+        kb = KnowledgeBase(config.workspace, config.project_root,
+                           config.project_path("COLLECTOR_SOURCES_DIR",
+                                               "research-collector-agent/sources"))
+        try:
+            outcome = kb.archive(args.archive)
+        except (PermissionError, ValueError, FileNotFoundError) as exc:
+            print("拒绝归档：{0}".format(exc))
+            return 3
+        record = outcome["record"]
+        print("已归档 {0}（v{1}）".format(record["source_id"], record["version"]))
         return 0
 
     if args.ingest:

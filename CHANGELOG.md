@@ -3,7 +3,7 @@
 > 本文件记录每一轮**实质改动**：改了什么、为什么改、怎么验证、怎么回滚。
 > 详细过程与实测输出在 `docs/` 下对应文档里，这里只留索引与结论。
 
-当前仓库版本：**v8-rollback-llm-probe**（2026-11-30）
+当前仓库版本：**v9-approval-ui**（2026-12-01）
 
 ---
 
@@ -20,6 +20,45 @@
 | V6 | 2026-11-23 | 知识库 Agent：staging/frozen/archive 两分法 + registry 账本 + 人工冻结闸门（五个 Agent 全部可运行） | `docs/v6-knowledge-agent-20261123.md` |
 | V7 | 2026-11-30 | 无 key 也能跑的五 Agent 链路（harvest/ingest/draft/pipeline）+ 网页链路模式 + PubMed 反爬墙修复 | `docs/v7-pipeline-web-20261130.md` |
 | V8 | 2026-11-30 | 密钥问题结论（三条合法路径）+ `probe_llm` 端点自检 + 脚本链路的驳回回退 | `docs/v8-rollback-llm-probe-20261130.md` |
+| V9 | 2026-12-01 | 人工闸门搬到网页：`/kb` 审批页（批准冻结 / 归档），不需要 key | `docs/v9-approval-ui-20261201.md` |
+
+---
+
+## V9（2026-12-01）逐项说明
+
+### 1. 改了什么
+
+| 路径 | 类型 | 内容 |
+|---|---|---|
+| `tools/web_ui.py` | 修改 | 新增 `GET /kb`、`POST /kb/freeze`、`POST /kb/archive`；首页加入口 |
+| `knowledge-agent/run_cli.py` | 修改 | 新增 `--archive SRCxxx` 脚本入口 |
+| `tools/tests/test_web_ui.py` | 新增 | 5 个单测：文件名白名单、registry 容错、staging 行含冻结表单 |
+
+### 2. 为什么
+
+上一轮审计的缺口是"人工闸门只在命令行"，演示时看不出门在哪。搬到网页后，
+staging 条目上直接有「批准冻结」表单，批准人必填，批准后 registry 变成 `frozen + approved_by + v2`。
+
+### 3. 怎么验证
+
+```bash
+.venv\Scripts\python.exe tools/web_ui.py
+# 打开 http://127.0.0.1:8000/kb
+```
+
+冒烟实测：`GET /kb 200`；空批准人 `400 被拒`；填"王五" `200`，registry 回读 `frozen 王五 v2`；
+重复冻结 `400`；归档 `200`；非法 source_id `400`。
+
+测试：五套 8+8+13+17+20 加网页层 5 = **71 全过**。
+
+### 4. 边界
+
+- 网页无鉴权，只监听 127.0.0.1，本机演示用；
+- 批准人只是字符串，没有账号体系；
+- 归档没有"理由"字段；
+- 所有写操作都经 `run_cli.py`，网页不直接改文件。
+
+详见 `docs/v9-approval-ui-20261201.md`。
 
 ---
 
