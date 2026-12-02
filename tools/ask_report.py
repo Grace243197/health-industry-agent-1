@@ -536,30 +536,43 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
 def _pipeline_web_search(question: str, search_query: str) -> list[dict]:
     """Agent 调研模式的联网搜索：搜 Bing → 抓取前 3 页 → 写入 staging → 返回证据。
 
-    与 industry_report._add_search_sources 逻辑相同，但精简版（只搜一次、只取 3 条）。
+    用原始中文问题 + "市场 规模 行业 报告" 增补搜索词，英文 query 加 "market report"。
     """
     import datetime as _datetime
     evidence: list[dict] = []
-    query = search_query or question
-    try:
-        results = _search_web(query, max_results=4)
-    except Exception:                                       # noqa: BLE001
-        return evidence
+    # 构建更好的搜索词：原始问题 + 行业关键词
+    queries = [question]
+    if search_query and search_query != question:
+        queries.append(search_query)
+    # 加行业/市场关键词变体
+    if any(ch in question for ch in "调研行业市场入职就业招聘"):
+        queries.append(question + " 市场规模 行业报告 2025")
+    if search_query:
+        queries.append(search_query + " market size industry report")
+    seen_urls: set[str] = set()
     fetched = 0
-    for result in results:
+    for query in queries[:3]:  # 最多搜 3 次
         if fetched >= 3:
             break
-        url = result.get("url", "")
-        if not url:
-            continue
         try:
-            text, page_title = _fetch_page(url, timeout=10)
+            results = _search_web(query, max_results=3)
         except Exception:                                   # noqa: BLE001
             continue
-        if not text or len(text) < 200:
-            continue
-        fetched += 1
-        title = (page_title or result.get("title", "") or url.split("/")[2])[:120]
+        for result in results:
+            if fetched >= 3:
+                break
+            url = result.get("url", "")
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            try:
+                text, page_title = _fetch_page(url, timeout=10)
+            except Exception:                               # noqa: BLE001
+                continue
+            if not text or len(text) < 200:
+                continue
+            fetched += 1
+            title = (page_title or result.get("title", "") or url.split("/")[2])[:120]
         # 简化版 staging 写入（只写 extracted.md，不写完整 card/registry）
         from industry_report import _next_id, _load_registry, _save_registry
         import datetime as _dt
