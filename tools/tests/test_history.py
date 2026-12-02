@@ -37,6 +37,13 @@ class ChineseQuery(unittest.TestCase):
                         terms.index("sleep monitoring"))
 
 
+class KeyFormat(unittest.TestCase):
+    def test_dashscope_key_shape(self):
+        self.assertTrue(ask_report._key_looks_usable("sk-" + "a1" * 16))
+        self.assertFalse(ask_report._key_looks_usable("sk-sp-H.DYIHDL.MZ3V.signature"))
+        self.assertTrue(ask_report._key_looks_usable("ollama"))
+
+
 class History(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -537,7 +537,7 @@ def home(query: str = "", error: str = "") -> bytes:
     records = load_history()
     matched = search_history(records, query)
     error_html = '<p class="notice bad">{0}</p>'.format(html.escape(error)) if error else ""
-    model_text = "模型可用" if model_configured() else "规则模式"
+    model_text = "已配置 key" if model_configured() else "规则模式"
     search_value = html.escape(query or "")
     count_line = ("共 {0} 条匹配".format(len(matched)) if query.strip()
                   else "最近 {0} 条".format(min(len(matched), 40)))
@@ -583,7 +583,7 @@ def home(query: str = "", error: str = "") -> bytes:
       <h2 class="card-title">当前模式</h2>
       <div class="stat"><span>答案生成</span><b style="font-size:13px">{model_text}</b></div>
       <div class="stat"><span>检索</span><b style="font-size:13px">本地 / PubMed</b></div>
-      <p class="card-hint" style="margin-top:14px">未配置密钥时只汇总原文，报告会写明「未调用模型」。</p>
+      <p class="card-hint" style="margin-top:14px">key 是否可用以 <code>tools/probe_llm.py</code> 自检为准；401 会自动回退本地汇总。</p>
     </div>
     <div class="card">
       <h2 class="card-title">怎么用</h2>

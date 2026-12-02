@@ -240,7 +240,20 @@ def _api_key() -> str:
 
 def model_configured() -> bool:
     """界面用：只判断有没有可用密钥，不打印、不校验额度。"""
-    return bool(_api_key())
+    key = _api_key()
+    return bool(key) and _key_looks_usable(key)
+
+
+def _key_looks_usable(key: str) -> bool:
+    """百炼 API-KEY 形如 sk- + 32 位字母数字；AccessKey/临时 Token 会在 401 前先被挡住。"""
+    value = (key or "").strip()
+    if not value:
+        return False
+    if value.lower() == "ollama":
+        return True
+    if value.startswith("sk-"):
+        return re.fullmatch(r"sk-[0-9A-Za-z]{24,}", value) is not None
+    return True
 
 
 def write_answer(question: str, evidence: list[dict]) -> tuple[str, bool]:
@@ -248,6 +261,10 @@ def write_answer(question: str, evidence: list[dict]) -> tuple[str, bool]:
     key = _api_key()
     if not key or not evidence:
         return _fallback_answer(question, evidence), False
+    if not _key_looks_usable(key):
+        return (_fallback_answer(question, evidence) +
+                "\n\n（当前 key 格式不像百炼 API-KEY，已回退本地汇总；"
+                "请运行 tools/probe_llm.py 自检）"), False
 
     blocks = []
     for item in evidence:

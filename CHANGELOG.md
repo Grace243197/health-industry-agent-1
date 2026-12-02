@@ -24,7 +24,7 @@
 | V10 | 2026-12-01 | 修实跑暴露的问题：只冻结本轮来源、URL/PMID 去重、摘要截断、预检标签诚实化、空库自检失败 | `docs/v10-runtime-fixes-20261201.md` |
 | V11 | 2026-12-01 | 中文优先（术语映射）、历史提问 + 搜索、unslop 重做网页、清理旧数据 | `docs/v11-chinese-history-ui-20261201.md` |
 | V12 | 2026-12-02 | 中文答案（机翻/模型）、历史网页回看、根目录 `.env` 统一 key、相关性闸门 | `docs/v12-chinese-output-history-web-20261202.md` |
-| V12.1 | 2026-12-02 | 自检脚本不再打印完整 key；补 PowerShell 路径与 401 排查说明；单测 95 | 同上 |
+| V12.1 | 2026-12-02 | 自检脚本不再打印完整 key；key 格式预检；补 PowerShell 与 401 排查说明；单测 96 | 同上 |
 
 ---
 
@@ -35,7 +35,9 @@
 | 路径 | 类型 | 内容 |
 |---|---|---|
 | `tools/probe_llm.py` | 修改 | 「配置来源」只打印 `.env` 路径，不再把整个 env 字典（含完整 key）打出来 |
+| `tools/ask_report.py` | 修改 | 百炼 key 格式预检（`sk-` + 24 位以上字母数字）；明显不是 API-KEY 时直接回退本地，不发 401 请求 |
 | `tools/tests/test_probe_llm.py` | 新增 | 断言 resolve 只返回路径，日志中不出现 key 值 |
+| `tools/tests/test_history.py` | 修改 | 新增 key 格式判断测试 |
 | `README.md` / `docs/v12-...md` | 修改 | 补 PowerShell 需 `.\`、401 `invalid_api_key` 的排查说明 |
 
 ### 2. 为什么
@@ -44,9 +46,10 @@
 
 ### 3. 怎么验证
 
-- `python -m unittest discover -s tools/tests -q`：19 个工具测试全过（总 95）。
+- `python -m unittest discover -s tools/tests -q`：20 个工具测试全过（总 96）。
 - 再次运行 `probe_llm.py`：只显示打码 key 与 `.env` 路径，不再出现完整值。
 - 401 仍会如实显示，不会把失败伪装成通过。
+- 明显非百炼 key（如 `sk-sp-...`）会在网页回答前被格式预检挡住，直接回退中文的本地汇总。
 
 ### 4. 怎么回滚
 
