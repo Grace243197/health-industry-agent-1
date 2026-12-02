@@ -30,8 +30,17 @@ from pathlib import Path
 
 from ask_report import (HISTORY, OUTPUT, ROOT, answer_question, clip_text,
                         default_model, model_configured)
-from industry_report import generate as generate_industry_report
 from zh_terms import to_english_query
+
+# industry_report 导入较重（含 urllib + registry 解析），延迟到使用时再加载
+_generate_industry_report = None
+
+
+def _get_industry_report():
+    global _generate_industry_report
+    if _generate_industry_report is None:
+        from industry_report import generate as _generate_industry_report  # noqa: PLC0415
+    return _generate_industry_report
 
 FILE_PATTERN = re.compile(r"^\d{8}-\d{6}_report\.(pdf|md)$")
 STAMP_PATTERN = re.compile(r"^(\d{8}-\d{6})_report\.md$")
@@ -426,8 +435,65 @@ def _clip_words(text: str, limit: int) -> str:
     return clip_text(text, limit)
 
 
-def load_history() -> list:
-    """读 output/history.jsonl；旧报告没有记录时从 Markdown 标题反推问题。"""
+# --- 内存缓存：避免每次请求都遍历 output/ 下所有文件 ---
+_history_cache: list | None = None
+_history_mtime: float = 0.0
+_output_mtimes: dict[str, float] = {}
+
+
+def _cache_stale() -> bool:
+    """检查缓存是否过期（history.jsonl 或任何 report.md 有变更）。"""
+    try:
+        if HISTORY.is_file():
+            current = HISTORY.stat().st_mtime
+        else:
+            current = 0
+    except OSError:
+        return True
+    if abs(current - _history_mtime) > 0.1:
+        return True
+    if OUTPUT.is_dir():
+        try:
+            for md_path in OUTPUT.glob("*_report.md"):
+                key = md_path.name
+                try:
+                    mtime = md_path.stat().st_mtime
+                except OSError:
+                    return True
+                if _output_mtimes.get(key, 0) != mtime:
+                    return True
+        except Exception:                                   # noqa: BLE001
+            return True
+    return False
+
+
+def _update_cache_timestamps() -> None:
+    global _history_mtime, _output_mtimes
+    try:
+        _history_mtime = HISTORY.stat().st_mtime if HISTORY.is_file() else 0
+    except OSError:
+        _history_mtime = 0
+    _output_mtimes = {}
+    if OUTPUT.is_dir():
+        try:
+            for md_path in OUTPUT.glob("*_report.md"):
+                try:
+                    _output_mtimes[md_path.name] = md_path.stat().st_mtime
+                except OSError:
+                    pass
+        except Exception:                                   # noqa: BLE001
+            pass
+
+
+def load_history(force: bool = False) -> list:
+    """读 output/history.jsonl；旧报告没有记录时从 Markdown 标题反推问题。
+
+    内存缓存：仅在 history.jsonl 或任意 report.md 时间戳变化时才重新读取。
+    """
+    global _history_cache
+    if not force and _history_cache is not None and not _cache_stale():
+        return _history_cache
+
     records, seen = [], set()
     if HISTORY.is_file():
         for line in HISTORY.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -482,6 +548,9 @@ def load_history() -> list:
 
     records.sort(key=lambda item: (item.get("time", ""), item.get("report_md", "")),
                  reverse=True)
+
+    _history_cache = records
+    _update_cache_timestamps()
     return records
 
 
@@ -1127,7 +1196,7 @@ class Handler(BaseHTTPRequestHandler):
         search_query = to_english_query(question)
         try:
             if mode == "industry":
-                result = generate_industry_report(question, model=model)
+                result = _get_industry_report()(question, model=model)
             else:
                 result = answer_question(question, top_k=6, use_llm=self.use_llm,
                                          make_pdf=True, pipeline=use_pipeline,
@@ -1179,6 +1248,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    import time as _time
+    _t0 = _time.time()
     ap = argparse.ArgumentParser(description="本地网页窗口：提问并下载 PDF 报告")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
@@ -1187,9 +1258,11 @@ def main() -> int:
 
     Handler.use_llm = not args.no_llm
     server = ThreadingHTTPServer((args.host, args.port), Handler)
-    print("已启动：http://{0}:{1}/".format(args.host, args.port))
+    server.daemon_threads = True  # 关闭时不等工作线程，立即退出
+    elapsed = _time.time() - _t0
+    print("已启动（{0:.1f}s）：http://{1}:{2}/".format(elapsed, args.host, args.port))
     print("模型组织答案：{0}".format("开启（需 DASHSCOPE_API_KEY）" if Handler.use_llm else "关闭"))
-    print("按 Ctrl+C 停止。")
+    print("按 Ctrl+C 停止。双击 启动网页.cmd 可一键启动。")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

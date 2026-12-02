@@ -23,6 +23,7 @@ import urllib.request
 from pathlib import Path
 
 import ask_report
+from web_search import search_web, fetch_page
 
 ROOT = ask_report.ROOT
 KB = ROOT / "knowledge-agent" / "knowledge_base"
@@ -159,6 +160,111 @@ def _add_web_sources(records: list) -> list:
     return added
 
 
+def _add_search_sources(question: str, records: list) -> list[dict]:
+    """联网搜索并抓取前 3 条结果，写入 staging，返回证据片段。
+
+    搜索引擎：Bing（国内可直达，零 key）。
+    每条结果自动抓取正文前 3000 字符。
+    """
+    queries = [
+        question,
+        question + " 市场规模 行业报告 2025",
+        question + " sleep market report",
+    ]
+    seen_urls = {record.get("url_or_path", "") for record in records}
+    evidence: list[dict] = []
+    fetched_count = 0
+
+    for query in queries[:2]:  # 最多搜两次，避免太慢
+        if fetched_count >= 5:
+            break
+        try:
+            results = search_web(query, max_results=4)
+        except Exception:                                   # noqa: BLE001
+            continue
+        for result in results:
+            if fetched_count >= 5:
+                break
+            url = result.get("url", "")
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            # 抓取正文
+            try:
+                text = fetch_page(url, timeout=10)
+            except Exception:                               # noqa: BLE001
+                text = None
+            if not text or len(text) < 200:
+                continue
+            fetched_count += 1
+            sid = _next_id(records)
+            source_dir = KB / "sources" / sid
+            source_dir.mkdir(parents=True, exist_ok=True)
+            (source_dir / "extracted.md").write_text(text, encoding="utf-8")
+            title = result.get("title", "")[:120]
+            publisher = result.get("source", "web") + " search"
+            card = "\n".join([
+                "# {0}".format(title),
+                "",
+                "- **source_id**: {0}".format(sid),
+                "- **type**: web_search",
+                "- **publisher**: {0}".format(publisher),
+                "- **publish_date**: unknown",
+                "- **ingest_date**: {0}".format(datetime.date.today().isoformat()),
+                "- **url_or_path**: {0}".format(url),
+                "- **evidence_level**: C",
+                "- **topics**: []",
+                "- **notes**: 联网搜索命中，自动抓取，待人工核验",
+                "",
+                "## 摘要",
+                "",
+                text[:800],
+                "",
+                "## 原文摘录",
+                "",
+                text[:3000],
+            ])
+            (KB / "cards" / (sid + ".md")).write_text(card, encoding="utf-8")
+            (KB / "staging" / (sid + ".md")).write_text(text, encoding="utf-8")
+            snippet = result.get("snippet", "")[:200]
+            record = {
+                "source_id": sid,
+                "title": title,
+                "type": "web_search",
+                "publisher": publisher,
+                "publish_date": "unknown",
+                "ingest_date": datetime.date.today().isoformat(),
+                "url_or_path": url,
+                "domain": "成人睡眠健康",
+                "theme": "联网搜索",
+                "topics": [],
+                "access": "public",
+                "evidence_level": "C",
+                "notes": "联网搜索命中（Bing），自动抓取，待人工核验",
+                "raw_path": "",
+                "extracted_path": "knowledge-agent/knowledge_base/sources/{0}/extracted.md".format(sid),
+                "card_path": "knowledge-agent/knowledge_base/cards/{0}.md".format(sid),
+                "path": "staging/{0}.md".format(sid),
+                "status": "staging",
+                "approved_by": "",
+                "approved_at": "",
+                "frozen_at": "",
+                "version": 1,
+                "updated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            }
+            records.append(record)
+            _save_registry(records)
+            evidence.append({
+                "source_id": sid,
+                "title": title,
+                "evidence_level": "C",
+                "type": "web_search",
+                "file": "staging/{0}.md".format(sid),
+                "text": ask_report.clip_text(text[:1000] if text else snippet, 500),
+            })
+    return evidence
+
+
 def _topic_context() -> str:
     blocks = []
     for path in sorted(TOPICS.glob("*.md")):
@@ -263,10 +369,13 @@ def _fallback(question: str, records: list) -> str:
 def generate(question: str, model: str = "") -> dict:
     records = _load_registry()
     _add_web_sources(records)
+    search_evidence = _add_search_sources(question, records)
     records = _load_registry()
     topic_text = _topic_context()
     jobs_text = _job_context(records)
     evidence = _source_context(records)
+    # 把联网搜索结果追加到证据列表末尾（标 C 级，排在本地 A/B 之后）
+    evidence.extend(search_evidence)
 
     model_name = (model or "").strip() or ask_report.default_model()
     prompt = _prompt(question, topic_text, jobs_text, evidence)
