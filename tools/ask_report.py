@@ -350,16 +350,24 @@ def write_answer(question: str, evidence: list[dict], model_name: str = "") -> t
             item["source_id"], item["evidence_level"], item["title"], item["text"]))
 
     prompt = (
-        "你是睡眠监测行业调研助手。只能用下面给出的证据回答，"
-        "不得补充证据之外的数字、结论或常识。每条结论后必须标注来源编号，例如 [S001]。"
-        "证据不足时直接说明缺什么，不要猜测。请用中文回答，专业术语可保留英文缩写。\n\n"
+        "你是健康行业调研报告撰写者。请基于下面给出的证据，撰写一份结构化的中文调研报告。\n\n"
+        "## 要求\n"
+        "1. 只能使用给出的证据，不得补充证据之外的数据、结论或常识；\n"
+        "2. 每条结论后必须标注来源编号，例如 [S001]；\n"
+        "3. 证据不足的维度明确写「证据不足」，不要猜测；\n"
+        "4. 专业术语可保留英文缩写。\n\n"
+        "## 报告结构\n"
+        "### 一、摘要（3-5句概括核心发现）\n"
+        "### 二、核心发现（按主题分节，每节含证据要点+来源编号）\n"
+        "### 三、证据缺口（列出缺失的关键信息维度）\n"
+        "### 四、来源清单（列出所有引用的来源编号与等级）\n\n"
         "问题：{0}\n\n证据：\n{1}".format(question, "\n\n".join(blocks))
     )
     payload = {
         "model": model_name or _model_name(),
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.2,
-        "max_tokens": 900,
+        "max_tokens": 2000,
     }
     request = urllib.request.Request(
         _base_url().rstrip("/") + "/chat/completions",
