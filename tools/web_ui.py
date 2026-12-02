@@ -258,15 +258,20 @@ details.orig p { margin: 6px 0 0; line-height: 1.6; white-space: pre-wrap; }
 .topic-body ul { margin: 8px 0; padding-left: 22px; color: var(--ink-2); }
 .topic-body li { margin: 4px 0; line-height: 1.7; }
 .topic-body code { font-family: var(--mono); font-size: 12px; background: var(--raised); padding: 1px 4px; border-radius: 4px; }
-#progress {
-  position: fixed; right: 24px; bottom: 24px; z-index: 50;
-}
+#progress { margin-top: 14px; }
 #progress[hidden] { display: none; }
 .progress-card {
-  width: min(340px, calc(100vw - 40px)); background: var(--card);
-  border-radius: 14px; padding: 18px; border: 1px solid var(--line);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .12);
+  width: auto; background: var(--raised);
+  border-radius: 12px; padding: 14px; border: 1px solid var(--line);
 }
+.mode-guide {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px; margin-top: 12px;
+}
+.mode-guide div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.mode-guide b { display: block; font-size: 13px; font-weight: 500; }
+.mode-guide span { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); line-height: 1.55; }
+@media (max-width: 880px) { .mode-guide { grid-template-columns: 1fr; } }
 .progress-card strong { font-size: 16px; font-weight: 500; }
 .progress-card p { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
 .progress-bar { height: 4px; margin-top: 16px; border-radius: 999px; background: var(--raised); overflow: hidden; }
@@ -294,6 +299,15 @@ footer {
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+"""
+
+
+MODE_GUIDE_HTML = """
+<div class="mode-guide">
+  <div><b>行业报告（推荐）</b><span>四方向 + 4 个代表岗位 + 跨方向综合；课程/答辩报告首选。约 30–90 秒。</span></div>
+  <div><b>Agent 调研</b><span>单问题走五 Agent：采集→入库→冻结→生成→校验；需要新来源时用。约 20–60 秒。</span></div>
+  <div><b>快速问答</b><span>只查现有 41 份来源，模型组织答案；最快，不新增来源。约 5–15 秒。</span></div>
+</div>
 """
 
 
@@ -698,6 +712,8 @@ def home(query: str = "", error: str = "") -> bytes:
           <button class="primary" type="submit">生成报告</button>
         </div>
         <p class="hint">Agent 调研＝采集→知识库→生成→校验→PDF；快速问答＝本地检索＋模型组织中文答案。批准人用于冻结本轮新采来源，不填则只用已有基线。</p>
+        {mode_guide}
+        {progress}
       </form>
     </section>
     <section class="card" id="history">
@@ -727,7 +743,8 @@ def home(query: str = "", error: str = "") -> bytes:
         preview=_latest_preview(), error=error_html, count_line=html.escape(count_line),
         search_icon=icon("search"), search_value=search_value,
         rows=_history_rows(matched, query), stats=_kb_stats(), model_text=html.escape(model_text),
-        model_select=_model_select(current_model))
+        model_select=_model_select(current_model),
+        mode_guide=MODE_GUIDE_HTML, progress=PROGRESS_HTML)
     return page("睡眠监测调研 · 提问与报告", body + PROGRESS_HTML)
 
 
