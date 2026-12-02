@@ -67,9 +67,13 @@
 ```bash
 copy .env.example .env
 # 编辑 .env：
-# AGENT_API_KEY=sk-...
+# 普通百炼：AGENT_API_KEY=sk-...
 # AGENT_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 # AGENT_MODEL=qwen-plus
+#
+# QwenCloud Token Plan（key 形如 sk-sp-...）：
+# AGENT_BASE_URL=https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1
+# AGENT_MODEL=qwen3.6-flash
 
 .venv\Scripts\python.exe tools\probe_llm.py
 .venv\Scripts\python.exe tools/web_ui.py --port 8000
@@ -85,7 +89,7 @@ copy .env.example .env
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | PowerShell 报「无法加载模块 '.venv'」 | PowerShell 不会把当前目录当命令搜索路径 | 加 `.\`：`.\\.venv\\Scripts\\python.exe tools\\probe_llm.py` |
-| `probe_llm.py` 返回 401 `invalid_api_key` | 拿的不是百炼 API-KEY（可能是 AccessKey、临时 Token 或其他平台 key） | 去百炼控制台「API-KEY」重新复制；一般形如 `sk-` 加 32 位字符 |
+| `probe_llm.py` 返回 401 `invalid_api_key` | key 类型与 base URL 不配对，或拿的是 AccessKey / 其他平台 key | 普通百炼 `sk-` → `compatible-mode/v1`；Token Plan `sk-sp-` → `https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1`；Coding Plan → `https://coding.dashscope.aliyuncs.com/v1` |
 | 网页仍显示「规则模式」 | 改了 `.env` 但没重启网页 | 停掉旧 `web_ui.py`，重新启动 |
 
 ## 8. 怎么验证
@@ -95,7 +99,8 @@ copy .env.example .env
 - `CPAP 依从性`：中文答案 4 条 / 2 个来源，表格中文在前、英文原文可展开；PDF 中文正常。
 - 五 Agent 链路：`CPAP 依从性与心血管结局` 中文答案与 PDF 正常，快照写入 `_result.json`。
 - 历史：`/report/20261202-092515` 返回 200，包含「返回历史」「中文要点为机器翻译」「英文原文」。
-- 根 `.env`：临时写入测试 key 后 `dispatcher-agent --check` 显示「真实模型」；测试后已删除。
+- 根 `.env`：已配置用户的 Token Plan key（`.gitignore` 排除，不提交、不展示）。
+- QwenCloud Token Plan 实测：`token-plan.maas.qianwenaiapi.com` + `qwen3.6-flash` 返回 `pong`；网页真实提问返回中文答案，含 `[SRC001]/[SRC002]` 引用，并主动说明证据缺少具体结果数值。
 
 ## 9. 怎么回滚
 

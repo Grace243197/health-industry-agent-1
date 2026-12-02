@@ -241,7 +241,6 @@ footer {
   font-size: 12px; color: var(--muted);
 }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.result-card { animation: rise .35s var(--ease) both; }
 @media (max-width: 880px) {
   .hero { grid-template-columns: 1fr; gap: 24px; padding-top: 32px; }
   .grid { grid-template-columns: 1fr; }
@@ -655,8 +654,12 @@ def result_page(result: dict) -> bytes:
     else:
         mode = "本地汇总 · 未调用模型"
         note = "当前只汇总原文片段并做机翻，不做推理。"
-    if any(item.get("text_zh") for item in evidence) and "机翻" not in note:
-        note = "中文要点为机器翻译，仅供理解；引用与数字请以英文原文为准。" + note
+    if any(item.get("text_zh") for item in evidence):
+        if result.get("used_llm"):
+            note = ("证据表中文为机器翻译，仅供理解；模型回答基于英文原文，"
+                    "引用与数字请以英文原文为准。" + note)
+        elif "机翻" not in note:
+            note = "中文要点为机器翻译，仅供理解；引用与数字请以英文原文为准。" + note
 
     search_query = (result.get("search_query") or "").strip()
     search_line = ("检索词：{0}".format(html.escape(search_query))

@@ -176,6 +176,7 @@ copy .env.example .env
 | 方案 | 成本 | 配置 |
 |---|---|---|
 | 阿里云百炼新用户额度 | 额度内 0 元 | 根目录 `.env` 写 `AGENT_API_KEY=sk-...`（`AGENT_BASE_URL` 默认就是百炼兼容地址） |
+| QwenCloud Token Plan（`sk-sp-...`） | 按套餐 | `AGENT_BASE_URL=https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1`、`AGENT_MODEL=qwen3.6-flash`；不能用普通百炼 `compatible-mode` 地址 |
 | 本机 Ollama + Qwen2.5 | 免费、可离线 | `ollama pull qwen2.5:7b`；`AGENT_BASE_URL=http://127.0.0.1:11434/v1`、`AGENT_API_KEY=ollama`、`AGENT_MODEL=qwen2.5:7b` |
 | 规则模式 | 0 元 | 不配任何 key，报告标注"未调用模型" |
 
@@ -183,7 +184,7 @@ copy .env.example .env
 `.env` 已被 `.gitignore` 排除，不会上传。
 
 > PowerShell 里运行当前目录的程序要加 `.\`，例如 `.\\.venv\\Scripts\\python.exe tools\\probe_llm.py`；直接写 `.venv\\...` 会被当成模块名。
-> `probe_llm.py` 返回 HTTP 401 `invalid_api_key` 时，通常是拿了 AccessKey / 临时 Token / 其他平台的 key，而不是百炼控制台里的 API-KEY（一般形如 `sk-` 加 32 位字符）。
+> `probe_llm.py` 返回 HTTP 401 `invalid_api_key` 时，先核对 key 类型与 base URL 是否配对：普通百炼 `sk-` → `https://dashscope.aliyuncs.com/compatible-mode/v1`；Token Plan `sk-sp-` → `https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1`；Coding Plan → `https://coding.dashscope.aliyuncs.com/v1`。拿 AccessKey / 其他平台 key 也会 401。
 
 **不要使用 GitHub 上公开分享的 key**：那是泄露凭据，使用即未授权访问，且可能被中转窃取内容。
 也不要复用 Qwen Code 自身的登录凭据——那不是 DashScope API-KEY。

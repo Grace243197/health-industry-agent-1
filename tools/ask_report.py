@@ -224,18 +224,30 @@ def collect_evidence(question: str, top_k: int = 6) -> list[dict]:
 
 
 # ------------------------------------------------------------ 模型（可选）
-def _api_key() -> str:
-    key = os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("AGENT_API_KEY")
-    if key:
-        return key.strip()
+def _env_value(name: str) -> str:
+    value = os.environ.get(name)
+    if value and value.strip():
+        return value.strip()
     for path in (ROOT / ".env", ROOT / "config" / ".env"):
         if not path.is_file():
             continue
         for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
-            if line.startswith(("DASHSCOPE_API_KEY=", "AGENT_API_KEY=")):
+            if line.startswith(name + "="):
                 return line.split("=", 1)[1].strip().strip('"').strip("'")
     return ""
+
+
+def _api_key() -> str:
+    return (_env_value("AGENT_API_KEY") or _env_value("DASHSCOPE_API_KEY"))
+
+
+def _base_url() -> str:
+    return _env_value("AGENT_BASE_URL") or DEFAULT_BASE_URL
+
+
+def _model_name() -> str:
+    return _env_value("AGENT_MODEL") or DEFAULT_MODEL
 
 
 def model_configured() -> bool:
@@ -245,15 +257,15 @@ def model_configured() -> bool:
 
 
 def _key_looks_usable(key: str) -> bool:
-    """百炼 API-KEY 形如 sk- + 32 位字母数字；AccessKey/临时 Token 会在 401 前先被挡住。"""
+    """只挡住明显残缺的值；百炼 sk-、Token Plan sk-sp-、Ollama 都要能通过。"""
     value = (key or "").strip()
-    if not value:
+    if not value or any(ch.isspace() for ch in value):
         return False
     if value.lower() == "ollama":
         return True
     if value.startswith("sk-"):
-        return re.fullmatch(r"sk-[0-9A-Za-z]{24,}", value) is not None
-    return True
+        return re.fullmatch(r"sk-\S{16,}", value) is not None
+    return len(value) >= 8
 
 
 def write_answer(question: str, evidence: list[dict]) -> tuple[str, bool]:
@@ -263,7 +275,7 @@ def write_answer(question: str, evidence: list[dict]) -> tuple[str, bool]:
         return _fallback_answer(question, evidence), False
     if not _key_looks_usable(key):
         return (_fallback_answer(question, evidence) +
-                "\n\n（当前 key 格式不像百炼 API-KEY，已回退本地汇总；"
+                "\n\n（当前 key 值不完整或端点不匹配，已回退本地汇总；"
                 "请运行 tools/probe_llm.py 自检）"), False
 
     blocks = []
@@ -278,13 +290,13 @@ def write_answer(question: str, evidence: list[dict]) -> tuple[str, bool]:
         "问题：{0}\n\n证据：\n{1}".format(question, "\n\n".join(blocks))
     )
     payload = {
-        "model": os.environ.get("AGENT_MODEL", DEFAULT_MODEL),
+        "model": _model_name(),
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.2,
         "max_tokens": 900,
     }
     request = urllib.request.Request(
-        (os.environ.get("AGENT_BASE_URL", DEFAULT_BASE_URL).rstrip("/")) + "/chat/completions",
+        _base_url().rstrip("/") + "/chat/completions",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         method="POST",
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},

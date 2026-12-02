@@ -38,10 +38,12 @@ class ChineseQuery(unittest.TestCase):
 
 
 class KeyFormat(unittest.TestCase):
-    def test_dashscope_key_shape(self):
+    def test_key_shapes(self):
         self.assertTrue(ask_report._key_looks_usable("sk-" + "a1" * 16))
-        self.assertFalse(ask_report._key_looks_usable("sk-sp-H.DYIHDL.MZ3V.signature"))
+        self.assertTrue(ask_report._key_looks_usable("sk-sp-H.DYIHDL.MZ3V.signature"))
         self.assertTrue(ask_report._key_looks_usable("ollama"))
+        self.assertFalse(ask_report._key_looks_usable("sk-short"))
+        self.assertFalse(ask_report._key_looks_usable("key with spaces"))
 
 
 class History(unittest.TestCase):

@@ -35,10 +35,10 @@
 | 路径 | 类型 | 内容 |
 |---|---|---|
 | `tools/probe_llm.py` | 修改 | 「配置来源」只打印 `.env` 路径，不再把整个 env 字典（含完整 key）打出来 |
-| `tools/ask_report.py` | 修改 | 百炼 key 格式预检（`sk-` + 24 位以上字母数字）；明显不是 API-KEY 时直接回退本地，不发 401 请求 |
+| `tools/ask_report.py` | 修改 | ① key / base URL / model 统一从 `.env` 读取（此前 base URL 只读环境变量，Token Plan 会被打到默认百炼地址）；② key 格式预检放宽，接受 `sk-sp-...` Token Plan；③ 明显残缺的值才回退本地 |
 | `tools/tests/test_probe_llm.py` | 新增 | 断言 resolve 只返回路径，日志中不出现 key 值 |
-| `tools/tests/test_history.py` | 修改 | 新增 key 格式判断测试 |
-| `README.md` / `docs/v12-...md` | 修改 | 补 PowerShell 需 `.\`、401 `invalid_api_key` 的排查说明 |
+| `tools/tests/test_history.py` | 修改 | 新增 key 格式判断测试（含 `sk-sp-`） |
+| `README.md` / `docs/v12-...md` / `.env.example` | 修改 | 补 Token Plan 端点、PowerShell 与 401 排查说明 |
 
 ### 2. 为什么
 
@@ -49,7 +49,8 @@
 - `python -m unittest discover -s tools/tests -q`：20 个工具测试全过（总 96）。
 - 再次运行 `probe_llm.py`：只显示打码 key 与 `.env` 路径，不再出现完整值。
 - 401 仍会如实显示，不会把失败伪装成通过。
-- 明显非百炼 key（如 `sk-sp-...`）会在网页回答前被格式预检挡住，直接回退中文的本地汇总。
+- 明显残缺的 key 会在网页回答前被格式预检挡住，直接回退中文的本地汇总。
+- QwenCloud Token Plan（`sk-sp-...`）实测：`https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1` + `qwen3.6-flash`，`probe_llm.py` 约 2 秒返回 `pong`；网页真实提问返回带 `[SRC001]/[SRC002]` 的中文答案。
 
 ### 4. 怎么回滚
 
