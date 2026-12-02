@@ -370,19 +370,18 @@ PROGRESS_HTML = """
       body: new URLSearchParams(new FormData(form))
     })
       .then(function (response) {
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        return response.json();
-      })
-      .then(function (data) {
         clearInterval(timer);
-        fillEl.style.width = '100%';
-        stepEl.textContent = '完成，正在跳转结果页';
-        // 跳转到正常结果页 URL（浏览器历史可记录、刷新不丢）
-        if (data.redirect) {
-          window.location.href = data.redirect;
-        } else {
-          window.location.href = '/';
+        if (!response.ok) {
+          stepEl.textContent = '生成失败：HTTP ' + response.status;
+          fillEl.style.background = 'var(--bad)';
+          return;
         }
+        // 服务端返回的是含 JS 跳转的 HTML，直接写入页面即可跳转
+        response.text().then(function(html) {
+          document.open();
+          document.write(html);
+          document.close();
+        });
       })
       .catch(function (error) {
         clearInterval(timer);
@@ -1207,19 +1206,21 @@ class Handler(BaseHTTPRequestHandler):
                                          approve=approve, search_query=search_query,
                                          model=model)
         except Exception as exc:                             # noqa: BLE001
+            import traceback
+            traceback.print_exc()
             return self._send(
-                json.dumps({"error": "{0}: {1}".format(
-                    type(exc).__name__, str(exc))}).encode("utf-8"),
-                status=500, content_type="application/json; charset=utf-8")
+                page("出错了", "<section class='result-head'><h1>生成失败</h1></section>"
+                              "<section class='card'><p class='notice bad'>{0}: {1}</p>"
+                              "<a class='btn' href='/'>返回提问</a></section>".format(
+                                  html.escape(type(exc).__name__), html.escape(str(exc)))),
+                status=500,
+            )
 
+        # 内嵌 JS 跳转到结果页（避免 document.write 毁页面）
         stamp = Path(result.get("md_path", "")).stem.replace("_report", "")
-        if not stamp:
-            return self._send(
-                json.dumps({"error": "报告生成失败，未获得时间戳"}).encode("utf-8"),
-                status=500, content_type="application/json; charset=utf-8")
-        return self._send(
-            json.dumps({"redirect": "/report/" + stamp}).encode("utf-8"),
-            content_type="application/json; charset=utf-8")
+        redirect_url = "/report/" + stamp if stamp else "/"
+        body = "<!doctype html><meta charset=utf-8><script>location.href='{0}';</script>".format(redirect_url)
+        return self._send(body.encode("utf-8"))
 
     def _kb_action(self, action: str):
         """审批操作统一走 knowledge-agent 的 run_cli，不在网页里直接改文件。"""
