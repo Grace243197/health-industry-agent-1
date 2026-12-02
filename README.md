@@ -1,6 +1,6 @@
 # general-domain-research-multi-agent-tool（睡眠健康 · 睡眠监测）
 
-> **V12（2026-12-02）**：**中文输出 + 历史网页回看 + 一份根目录 key**。答案以中文要点为主，英文原文折叠可查（无 key 时机翻，有 key 时模型中文回答）；历史点进去是网页结果页，不再是裸 Markdown；五个 Agent 统一读取根目录 `.env`，配一次 key 全链路生效。本地检索加相关性闸门（至少命中 2 个主题词），不再把 CPAP 论文硬凑成「睡眠行业调研」。单测 89 → 94。详见 `docs/v12-chinese-output-history-web-20261202.md`。
+> **V12（2026-12-02）**：**中文输出 + 历史网页回看 + 一份根目录 key**。答案以中文要点为主，英文原文折叠可查（无 key 时机翻，有 key 时模型中文回答）；历史点进去是网页结果页，不再是裸 Markdown；五个 Agent 统一读取根目录 `.env`，配一次 key 全链路生效。本地检索加相关性闸门（至少命中 2 个主题词），不再把 CPAP 论文硬凑成「睡眠行业调研」。单测 89 → 95。详见 `docs/v12-chinese-output-history-web-20261202.md`。
 >
 > **V11（2026-12-01）**：**中文优先 + 历史检索 + 界面重做**。中文问题会先把术语映射成英文检索词（报告标题仍保留原问题）；每次提问写入 `output/history.jsonl`，首页「历史提问」可搜索、回看、下载；网页按 unslop 设计规范重做（ink 中性色、单青绿强调、证据等级点）。同时清理了旧运行产物与 V1 旧知识库，本地模式改读五 Agent 知识库。单测 81 → 89。详见 `docs/v11-chinese-history-ui-20261201.md`。
 >
@@ -181,6 +181,9 @@ copy .env.example .env
 
 配好 key 后重启网页：`.venv\Scripts\python.exe tools/web_ui.py`。首页「当前模式」会从「规则模式」变成「模型可用」，答案会由模型用中文组织；没有 key 时中文来自机翻，报告会写明「未调用模型」。
 `.env` 已被 `.gitignore` 排除，不会上传。
+
+> PowerShell 里运行当前目录的程序要加 `.\`，例如 `.\\.venv\\Scripts\\python.exe tools\\probe_llm.py`；直接写 `.venv\\...` 会被当成模块名。
+> `probe_llm.py` 返回 HTTP 401 `invalid_api_key` 时，通常是拿了 AccessKey / 临时 Token / 其他平台的 key，而不是百炼控制台里的 API-KEY（一般形如 `sk-` 加 32 位字符）。
 
 **不要使用 GitHub 上公开分享的 key**：那是泄露凭据，使用即未授权访问，且可能被中转窃取内容。
 也不要复用 Qwen Code 自身的登录凭据——那不是 DashScope API-KEY。

@@ -57,6 +57,7 @@ def _read_env() -> dict:
 
 def resolve(args):
     env_file = _read_env()
+    paths = [path for path in ENV_CANDIDATES if path.is_file()]
 
     def pick(names, default=""):
         for name in names:
@@ -69,7 +70,7 @@ def resolve(args):
                                      "https://dashscope.aliyuncs.com/compatible-mode/v1")
     api_key = args.api_key or pick(KEY_NAMES, "")
     model = args.model or pick(MODEL_NAMES, "qwen-plus")
-    return base_url, api_key, model, env_file
+    return base_url, api_key, model, paths
 
 
 def mask(key: str) -> str:
@@ -107,7 +108,8 @@ def main() -> int:
     print("模型     : {0}".format(model))
     print("密钥     : {0}".format(mask(api_key)))
     if env_file:
-        print("配置来源 : 环境变量 + {0} 等 .env".format(env_file))
+        print("配置来源 : 环境变量 + {0}".format(
+            "、".join(str(path) for path in env_file)))
 
     if not api_key:
         print("\n未找到密钥。三条合法路径：")

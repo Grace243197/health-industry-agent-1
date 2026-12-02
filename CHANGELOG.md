@@ -3,7 +3,7 @@
 > 本文件记录每一轮**实质改动**：改了什么、为什么改、怎么验证、怎么回滚。
 > 详细过程与实测输出在 `docs/` 下对应文档里，这里只留索引与结论。
 
-当前仓库版本：**v12-chinese-output-history-web**（2026-12-02）
+当前仓库版本：**v12.1-probe-security**（2026-12-02）
 
 ---
 
@@ -24,6 +24,35 @@
 | V10 | 2026-12-01 | 修实跑暴露的问题：只冻结本轮来源、URL/PMID 去重、摘要截断、预检标签诚实化、空库自检失败 | `docs/v10-runtime-fixes-20261201.md` |
 | V11 | 2026-12-01 | 中文优先（术语映射）、历史提问 + 搜索、unslop 重做网页、清理旧数据 | `docs/v11-chinese-history-ui-20261201.md` |
 | V12 | 2026-12-02 | 中文答案（机翻/模型）、历史网页回看、根目录 `.env` 统一 key、相关性闸门 | `docs/v12-chinese-output-history-web-20261202.md` |
+| V12.1 | 2026-12-02 | 自检脚本不再打印完整 key；补 PowerShell 路径与 401 排查说明；单测 95 | 同上 |
+
+---
+
+## V12.1（2026-12-02）逐项说明
+
+### 1. 改了什么
+
+| 路径 | 类型 | 内容 |
+|---|---|---|
+| `tools/probe_llm.py` | 修改 | 「配置来源」只打印 `.env` 路径，不再把整个 env 字典（含完整 key）打出来 |
+| `tools/tests/test_probe_llm.py` | 新增 | 断言 resolve 只返回路径，日志中不出现 key 值 |
+| `README.md` / `docs/v12-...md` | 修改 | 补 PowerShell 需 `.\`、401 `invalid_api_key` 的排查说明 |
+
+### 2. 为什么
+
+用户按 PowerShell 命令运行时，`.venv\Scripts\python.exe` 被当成模块名；同时 `probe_llm.py` 的「配置来源」把 `.env` 字典原样格式化，导致完整 key 出现在终端输出里。这是安全问题，必须立即修。
+
+### 3. 怎么验证
+
+- `python -m unittest discover -s tools/tests -q`：19 个工具测试全过（总 95）。
+- 再次运行 `probe_llm.py`：只显示打码 key 与 `.env` 路径，不再出现完整值。
+- 401 仍会如实显示，不会把失败伪装成通过。
+
+### 4. 怎么回滚
+
+```bash
+git revert <本轮 commit>
+```
 
 ---
 
