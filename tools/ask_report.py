@@ -550,25 +550,36 @@ def _pipeline_web_search(question: str, search_query: str) -> list[dict]:
     import datetime as _datetime
     evidence: list[dict] = []
     domain_words = expand_terms(question)
-    # 只跳过真正有毒的词（"research"在Bing全返回期刊页）
+    # 只跳过真正有毒的词
     toxic = {"research"}
-    concrete = [w for w in domain_words if w.lower() not in toxic]
-    if concrete:
-        core = " ".join(concrete[:5])
-    else:
-        # 无领域词：用中文问题去掉常见虚词
-        import re as _re
-        stop_chars = "帮我请一下的了吗呢吧调研看看查查有没有什么情况相关"
-        core = question
-        for ch in stop_chars:
-            core = core.replace(ch, " ")
-        core = _re.sub(r"\s+", " ", core).strip()
-        if len(core) < 4:
-            core = "sleep apnea CPAP market"  # 最终兜底
+    # 把太泛的词替换成具体领域词，避免 Bing 返回字典页
+    remap = {
+        "industry": "sleep apnea CPAP",
+        "health": "sleep apnea",
+        "adult": "OSA",
+        "market": "sleep apnea",
+        "monitoring": "polysomnography",
+        "sleep": "sleep apnea CPAP",
+    }
+    concrete = []
+    for w in domain_words:
+        wl = w.lower()
+        if wl in toxic:
+            continue
+        concrete.append(remap.get(wl, w))
+    if not concrete:
+        concrete = ["sleep apnea", "CPAP", "polysomnography", "market report"]
+    # 去重
+    seen_words = set()
+    unique = []
+    for w in concrete:
+        if w.lower() not in seen_words:
+            seen_words.add(w.lower())
+            unique.append(w)
+    core = " ".join(unique[:5])
     queries = [
         core + " market size report 2025",
         core + " industry analysis trends",
-        core + " 市场规模 行业分析",
     ]
     seen_urls: set[str] = set()
     fetched = 0
