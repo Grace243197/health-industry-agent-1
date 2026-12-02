@@ -31,6 +31,7 @@ import urllib.request
 from pathlib import Path
 
 from kb_search import load_registry, search
+from translate import to_zh
 from zh_terms import expand_terms, to_english_query
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -139,16 +140,31 @@ def _agent_body(text: str) -> str:
 
 
 def _agent_kb_evidence(terms: list[str], top_k: int) -> list[dict]:
-    """优先搜五 Agent 知识库（frozen/staging），本地轻量模式与链路共用同一批来源。"""
+    """优先搜五 Agent 知识库（frozen/staging），要求同时命中多个主题词。
+
+    只命中一个泛词（例如「睡眠行业调研」只命中 sleep）不算相关，
+    宁可不答，也不拿 CPAP 论文冒充行业调研。
+    """
     records = _agent_kb_records()
-    evidence, seen = [], set()
+    english = []
     for term in terms:
-        for record in records:
-            path = AGENT_KB / record.get("path", "")
-            if not path.is_file():
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            body = _agent_body(text)
+        lowered = term.lower()
+        if re.search(r"[A-Za-z]", term) and lowered not in english:
+            english.append(lowered)
+    required = 2 if len(english) >= 2 else 1
+
+    evidence, seen = [], set()
+    for record in records:
+        path = AGENT_KB / record.get("path", "")
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        body = _agent_body(text)
+        haystack = (record.get("title", "") + " " + body).lower()
+        matched = [term for term in english if term in haystack]
+        if len(set(matched)) < required:
+            continue
+        for term in matched:
             excerpt = _excerpt(body, term)
             if not excerpt:
                 continue
@@ -241,7 +257,7 @@ def write_answer(question: str, evidence: list[dict]) -> tuple[str, bool]:
     prompt = (
         "你是睡眠监测行业调研助手。只能用下面给出的证据回答，"
         "不得补充证据之外的数字、结论或常识。每条结论后必须标注来源编号，例如 [S001]。"
-        "证据不足时直接说明缺什么，不要猜测。\n\n"
+        "证据不足时直接说明缺什么，不要猜测。请用中文回答，专业术语可保留英文缩写。\n\n"
         "问题：{0}\n\n证据：\n{1}".format(question, "\n\n".join(blocks))
     )
     payload = {
@@ -269,24 +285,58 @@ def write_answer(question: str, evidence: list[dict]) -> tuple[str, bool]:
     return _fallback_answer(question, evidence), False
 
 
+def _translate_evidence(evidence: list[dict]) -> list[dict]:
+    for item in evidence:
+        if not item.get("text_zh"):
+            item["text_zh"] = to_zh(item.get("text", "")) or ""
+    return evidence
+
+
 def _fallback_answer(question: str, evidence: list[dict]) -> str:
     if not evidence:
-        return ("本地知识库中没有检索到与「{0}」相关的原文。\n\n"
-                "可能原因：知识库为空、关键词未命中、或该主题尚未收集资料。"
-                "请先把 PDF/网页放进 `inbox/` 并运行 `tools/ingest.py`，"
-                "或换一组更具体的关键词。").format(question)
-    lines = ["以下为本地知识库命中的原文片段（英文原文，未翻译、未经模型改写）：", ""]
-    for item in evidence[:5]:
+        return ("本地知识库没有检索到与「{0}」足够相关的原文。\n\n"
+                "为避免拿泛词硬凑，只有同时命中至少两个主题词的来源才会被采用。"
+                "可以勾选「五 Agent 链路」联网检索，或先把相关 PDF/网页放进 `inbox/` 再入库。").format(
+                    question)
+    lines = ["以下为知识库命中的原文要点（机翻，仅供理解；引用以英文原文为准）：", ""]
+    for item in evidence[:6]:
+        text = item.get("text_zh") or item.get("text", "")
         lines.append("- [{0}]（{1} 级）{2}".format(
-            item["source_id"], item["evidence_level"], item["text"]))
+            item["source_id"], item["evidence_level"], text))
     lines.append("")
-    lines.append("当前未配置模型密钥，因此只做原文汇总，不生成推理结论。")
+    if any(item.get("text_zh") for item in evidence):
+        lines.append("完整英文原文可在结果页的证据清单里展开查看。")
+    lines.append("当前未配置模型密钥，因此只做原文汇总与机翻，不生成推理结论。")
     return "\n".join(lines)
+
+
+def _save_snapshot(question: str, answer: str, evidence: list[dict],
+                   md_path: str = "", pdf_path: str = "", pipeline: bool = False,
+                   used_llm: bool = False, search_query: str = "") -> str:
+    """把结果存成网页可回看的 JSON，历史点进去仍渲染结果页而不是裸 Markdown。"""
+    if not md_path:
+        return ""
+    stamp = Path(md_path).stem.replace("_report", "")
+    path = OUTPUT / "{0}_result.json".format(stamp)
+    payload = {
+        "time": datetime.datetime.now().isoformat(timespec="seconds"),
+        "question": question,
+        "answer": answer,
+        "evidence": evidence,
+        "pipeline": pipeline,
+        "used_llm": used_llm,
+        "search_query": search_query,
+        "md_path": Path(md_path).name,
+        "pdf_path": Path(pdf_path).name if pdf_path else "",
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path.name
 
 
 def _append_history(question: str, mode: str, evidence: list[dict],
                     md_path: str = "", pdf_path: str = "",
-                    used_llm: bool = False, search_query: str = "") -> dict:
+                    used_llm: bool = False, search_query: str = "",
+                    snapshot: str = "") -> dict:
     """把这次提问写进 output/history.jsonl，首页搜索栏据此查历史。"""
     OUTPUT.mkdir(parents=True, exist_ok=True)
     record = {
@@ -300,6 +350,7 @@ def _append_history(question: str, mode: str, evidence: list[dict],
         "search_query": search_query,
         "report_md": Path(md_path).name if md_path else "",
         "report_pdf": Path(pdf_path).name if pdf_path else "",
+        "snapshot": snapshot,
     }
     with open(HISTORY, "a", encoding="utf-8") as file:
         file.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -319,13 +370,20 @@ def clip_text(text: str, limit: int) -> str:
 
 
 # ------------------------------------------------------------ 报告
-def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: bool) -> str:
+def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: bool,
+                   method_note: str = "") -> str:
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    mode = method_note or ("模型组织（仅限证据）" if used_llm else "本地汇总（未调用模型）")
+    source_count = len({item.get("source_id") for item in evidence})
     lines = [
         "# {0}".format(question),
         "",
-        "> 生成时间：{0} ｜ 命中来源：{1} 条 ｜ 生成方式：{2}".format(
-            stamp, len(evidence), "模型组织（仅限证据）" if used_llm else "本地汇总（未调用模型）"),
+        "> 生成时间：{0} ｜ 命中证据：{1} 条 / {2} 个来源 ｜ 生成方式：{3}".format(
+            stamp, len(evidence), source_count, mode),
+    ]
+    if any(item.get("text_zh") for item in evidence):
+        lines.append("> 中文要点为机器翻译，仅供理解；引用与数字请以英文原文为准。")
+    lines.extend([
         "",
         "## 一、结论",
         "",
@@ -333,11 +391,11 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
         "",
         "## 二、证据清单",
         "",
-        "| 序号 | 来源 | 等级 | 原文片段 |",
+        "| 序号 | 来源 | 等级 | 中文要点（机翻） |",
         "| --- | --- | --- | --- |",
-    ]
+    ])
     for index, item in enumerate(evidence, 1):
-        snippet = item["text"].replace("|", "／")
+        snippet = (item.get("text_zh") or item["text"]).replace("|", "／")
         snippet = clip_text(snippet, 160)
         lines.append("| {0} | {1}（{2}） | {3} | {4} |".format(
             index, item["source_id"], clip_text(item["title"], 30),
@@ -354,20 +412,24 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
             "- 证据等级：{0}".format(item["evidence_level"]),
             "- 来源类型：{0}".format(item["type"]),
             "- 原文位置：`{0}`".format(item["file"]),
-            "- 命中片段：{0}".format(item["text"]),
+            "- 中文要点（机翻）：{0}".format(item.get("text_zh") or "（翻译不可用，见下方英文）"),
+            "- 英文原文：{0}".format(item["text"]),
             "",
         ])
 
+    search_note = ("五 Agent 链路：真实联网采集（PubMed / Europe PMC 等），冻结后出稿"
+                   if "五 Agent" in mode else
+                   "本地关键词匹配（`tools/kb_search.py`），不联网")
     lines.extend([
         "## 四、方法与限制",
         "",
-        "- 检索方式：本地关键词匹配（`tools/kb_search.py`），不联网。",
+        "- 检索方式：{0}。".format(search_note),
         "- 生成方式：{0}".format(
             "模型仅使用上方证据组织语言，逐条标注 [Sxxx]。" if used_llm
-            else "未配置模型密钥，仅汇总原文片段，不做推理。"),
+            else "未配置模型密钥，中文要点由翻译接口生成，不做推理。"),
         "- 证据等级：A = 政府/标准/同行评审或多源交叉；B = 单一权威来源；"
         "C = 企业宣传或单一未交叉验证来源。C 级片段不能单独支撑最终结论。",
-        "- 已知限制：关键词匹配会漏掉同义表述；PDF 自动入库默认 C 级，需人工复核后升级。",
+        "- 已知限制：关键词匹配会漏掉同义表述；机翻可能损失细节；PDF 自动入库默认 C 级，需人工复核后升级。",
         "",
     ])
     return "\n".join(lines)
@@ -409,29 +471,61 @@ def answer_via_pipeline(question: str, approve: str = "", limit: int = 2,
     pdf_path = pdf_match.group(1).strip() if pdf_match else ""
 
     markdown = Path(md_path).read_text(encoding="utf-8") if md_path and Path(md_path).is_file() else ""
-    bullets = re.findall(r"^- (.+?\[SRC\d+ \| [ABC]\])", markdown, re.MULTILINE)
-    answer = "\n".join("- " + item for item in bullets) if bullets else "（报告未抽出结论要点）"
+    table = {}
+    for sid, level, status, title, snippet in re.findall(
+            r"^\|\s*\d+\s*\|\s*(SRC\d+)\s*\|\s*([ABC])\s*\|\s*([^|]*)\|\s*([^|]*)\|\s*([^|]*)\|",
+            markdown, re.MULTILINE):
+        table[sid] = {"level": level, "status": status.strip(), "title": title.strip(),
+                      "snippet": snippet.strip()}
+    bullets = re.findall(r"^- (.+?)\s*\[(SRC\d+) \| ([ABC])\]", markdown, re.MULTILINE)
 
-    evidence = [{"source_id": sid, "title": "", "evidence_level": level, "type": "pipeline",
-                 "file": md_path, "text": text}
-                for text, sid, level in re.findall(r"- (.+?) \[(SRC\d+) \| ([ABC])\]", markdown)]
+    evidence = []
+    for text, sid, level in bullets:
+        meta = table.get(sid, {})
+        evidence.append({
+            "source_id": sid,
+            "title": meta.get("title", ""),
+            "evidence_level": level,
+            "type": "pipeline",
+            "file": ("knowledge_base/" + meta["status"]) if meta.get("status") else md_path,
+            "text": text.strip(),
+        })
 
-    # 链路产物在 generator-agent/reports/，网页下载只放行 output/；
-    # 复制一份到 output/ 并保持固定命名，下载按钮才可用。
+    _translate_evidence(evidence)
+    if evidence:
+        answer = "\n".join(
+            "- {0} [{1} | {2}]".format(item.get("text_zh") or item["text"],
+                                       item["source_id"], item["evidence_level"])
+            for item in evidence)
+    else:
+        answer = "（报告未抽出结论要点）"
+
+    # 链路产物在 generator-agent/reports/；网页下载只放行 output/。
+    # 这里用中文要点重建一份展示用报告，读取原文的 PDF 仍保留在 generator 目录。
     OUTPUT.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    if markdown:
-        md_copy = OUTPUT / "{0}_report.md".format(stamp)
-        md_copy.write_text(markdown, encoding="utf-8")
-        md_path = str(md_copy)
-    if pdf_path and Path(pdf_path).is_file():
-        pdf_copy = OUTPUT / "{0}_report.pdf".format(stamp)
-        pdf_copy.write_bytes(Path(pdf_path).read_bytes())
+    localized = build_markdown(
+        question, answer, evidence, False,
+        method_note="五 Agent 链路（规则模板，未调用模型；采集真实联网）") if evidence else markdown
+    md_copy = OUTPUT / "{0}_report.md".format(stamp)
+    md_copy.write_text(localized, encoding="utf-8")
+    md_path = str(md_copy)
+
+    pdf_copy = OUTPUT / "{0}_report.pdf".format(stamp)
+    try:
+        from report_pdf import markdown_to_pdf
+        markdown_to_pdf(localized, pdf_copy, title=question[:40])
         pdf_path = str(pdf_copy)
+    except Exception:                                       # noqa: BLE001
+        if pdf_path and Path(pdf_path).is_file():
+            pdf_copy.write_bytes(Path(pdf_path).read_bytes())
+            pdf_path = str(pdf_copy)
+        else:
+            pdf_path = ""
 
     return {"ok": True, "answer": answer, "md_path": md_path, "pdf_path": pdf_path,
             "evidence": evidence, "used_llm": False, "pipeline": True,
-            "markdown": markdown}
+            "markdown": localized}
 
 
 def answer_question(question: str, top_k: int = 6, use_llm: bool = True,
@@ -454,14 +548,19 @@ def answer_question(question: str, top_k: int = 6, use_llm: bool = True,
                     "markdown": outcome["answer"], "md_path": "", "pdf_path": "",
                     "used_llm": False, "pipeline": True, "failed": True,
                     "search_query": search_query}
+        snapshot = _save_snapshot(question, outcome["answer"], outcome["evidence"],
+                                  outcome["md_path"], outcome["pdf_path"], True, False,
+                                  search_query)
         _append_history(question, "pipeline", outcome["evidence"],
-                        outcome["md_path"], outcome["pdf_path"], False, search_query)
+                        outcome["md_path"], outcome["pdf_path"], False, search_query,
+                        snapshot)
         return {"question": question, "answer": outcome["answer"],
                 "evidence": outcome["evidence"], "markdown": outcome["markdown"],
                 "md_path": outcome["md_path"], "pdf_path": outcome["pdf_path"],
                 "used_llm": False, "pipeline": True, "search_query": search_query}
 
     evidence = collect_evidence(search_query, top_k)
+    _translate_evidence(evidence)
     answer, used_llm = write_answer(question, evidence) if use_llm else (
         _fallback_answer(question, evidence), False)
     markdown = build_markdown(question, answer, evidence, used_llm)
@@ -481,9 +580,12 @@ def answer_question(question: str, top_k: int = 6, use_llm: bool = True,
             pdf_path = None
             markdown += "\n\n> PDF 生成失败：{0}: {1}".format(type(exc).__name__, exc)
 
+    snapshot = _save_snapshot(question, answer, evidence, str(md_path),
+                              str(pdf_path) if pdf_path else "",
+                              False, used_llm, search_query)
     _append_history(question, "llm" if used_llm else "local", evidence,
                     str(md_path), str(pdf_path) if pdf_path else "",
-                    used_llm, search_query)
+                    used_llm, search_query, snapshot)
 
     return {
         "question": question,

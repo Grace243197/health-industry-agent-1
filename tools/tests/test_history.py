@@ -42,16 +42,17 @@ class History(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.output = Path(self.temp.name)
         self.history = self.output / "history.jsonl"
-        self.original = (ask_report.OUTPUT, ask_report.HISTORY,
+        self.original = (ask_report.OUTPUT, ask_report.HISTORY, ask_report.AGENT_KB,
                          web_ui.OUTPUT, web_ui.HISTORY, web_ui.model_configured)
         ask_report.OUTPUT = self.output
         ask_report.HISTORY = self.history
+        ask_report.AGENT_KB = self.output / "kb"
         web_ui.OUTPUT = self.output
         web_ui.HISTORY = self.history
         web_ui.model_configured = lambda: False
 
     def tearDown(self):
-        (ask_report.OUTPUT, ask_report.HISTORY,
+        (ask_report.OUTPUT, ask_report.HISTORY, ask_report.AGENT_KB,
          web_ui.OUTPUT, web_ui.HISTORY, web_ui.model_configured) = self.original
         self.temp.cleanup()
 
@@ -85,6 +86,58 @@ class History(unittest.TestCase):
         self.assertIn('name="q"', page)
         filtered = web_ui.home(query="不存在").decode("utf-8")
         self.assertIn("没有匹配", filtered)
+
+    def _write_kb(self, body: str):
+        kb = ask_report.AGENT_KB
+        (kb / "frozen").mkdir(parents=True)
+        (kb / "frozen" / "SRC001.md").write_text(
+            "# CPAP paper\n- source_id: SRC001\n- title: CPAP paper\n\n"
+            "## 原文（逐字保留）\n\n## 原文摘录\n\nBACKGROUND: " + body + "\n",
+            encoding="utf-8")
+        (kb / "registry.jsonl").write_text(json.dumps({
+            "source_id": "SRC001", "title": "CPAP paper", "status": "frozen",
+            "evidence_level": "A", "path": "frozen/SRC001.md"}, ensure_ascii=False) + "\n",
+            encoding="utf-8")
+
+    def test_irrelevant_terms_rejected(self):
+        self._write_kb("CPAP adherence improves outcomes in adults with sleep apnea.")
+        self.assertEqual(
+            ask_report._agent_kb_evidence(["sleep", "industry"], 6), [])
+        self.assertTrue(
+            ask_report._agent_kb_evidence(["cpap", "adherence"], 6))
+
+    def test_load_report_from_snapshot(self):
+        (self.output / "20261201-120000_result.json").write_text(json.dumps({
+            "question": "CPAP 依从性", "answer": "中文答案",
+            "evidence": [{"source_id": "SRC001", "text_zh": "中文片段"}],
+            "pipeline": False, "used_llm": False}, ensure_ascii=False), encoding="utf-8")
+        data = web_ui.load_report("20261201-120000")
+        self.assertTrue(data["from_history"])
+        self.assertEqual(data["answer"], "中文答案")
+
+    def test_load_report_from_legacy_markdown(self):
+        (self.output / "20261201-120001_report.md").write_text(
+            "# 旧问题\n\n## 一、结论\n\n中文结论\n\n## 二、证据清单\n\n"
+            "| 序号 | 来源 | 等级 | 中文要点（机翻） |\n"
+            "| --- | --- | --- | --- |\n"
+            "| 1 | SRC001（旧标题） | A | 中文片段 |\n", encoding="utf-8")
+        data = web_ui.load_report("20261201-120001")
+        self.assertEqual(data["question"], "旧问题")
+        self.assertEqual(data["evidence"][0]["text_zh"], "中文片段")
+
+    def test_history_links_to_report_page(self):
+        (self.output / "20261201-120002_report.md").write_text(
+            "# 历史问题\n\n## 一、结论\n\n答案\n", encoding="utf-8")
+        page = web_ui.home().decode("utf-8")
+        self.assertIn('href="/report/20261201-120002"', page)
+
+    def test_result_page_from_history(self):
+        page = web_ui.result_page({
+            "question": "历史问题", "answer": "中文答案", "evidence": [],
+            "pipeline": False, "used_llm": False, "md_path": "", "pdf_path": "",
+            "from_history": True}).decode("utf-8")
+        self.assertIn("返回历史", page)
+        self.assertIn("href=\"/#history\"", page)
 
 
 if __name__ == "__main__":

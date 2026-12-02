@@ -216,6 +216,9 @@ td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); vertical-a
 th:last-child, td:last-child { padding-right: 0; }
 td.src { font: 12px var(--mono); color: var(--ink); white-space: nowrap; }
 td .sub { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+details.orig { margin-top: 6px; font-size: 12px; color: var(--muted); }
+details.orig summary { cursor: pointer; color: var(--ink-2); font-family: var(--mono); }
+details.orig p { margin: 6px 0 0; line-height: 1.6; white-space: pre-wrap; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 .btn {
   display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 14px;
@@ -311,6 +314,12 @@ def load_history() -> list:
                 continue
             if not record.get("question"):
                 continue
+            match = STAMP_PATTERN.match(record.get("report_md") or "")
+            record["stamp"] = match.group(1) if match else ""
+            if record["stamp"]:
+                snapshot = OUTPUT / "{0}_result.json".format(record["stamp"])
+                if snapshot.is_file() and not record.get("snapshot"):
+                    record["snapshot"] = snapshot.name
             records.append(record)
             if record.get("report_md"):
                 seen.add(record["report_md"])
@@ -323,6 +332,8 @@ def load_history() -> list:
             text = md_path.read_text(encoding="utf-8", errors="replace")
             heading = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
             pdf_path = md_path.with_suffix(".pdf")
+            stamp = match.group(1) if match else ""
+            snapshot = OUTPUT / "{0}_result.json".format(stamp) if stamp else None
             if "生成方式：**规则模板" in text:
                 mode = "pipeline"
             elif "模型组织" in text:
@@ -330,12 +341,14 @@ def load_history() -> list:
             else:
                 mode = "local"
             records.append({
-                "time": (datetime.datetime.strptime(match.group(1), "%Y%m%d-%H%M%S").isoformat()
-                         if match else ""),
+                "time": (datetime.datetime.strptime(stamp, "%Y%m%d-%H%M%S").isoformat()
+                         if stamp else ""),
                 "question": heading.group(1).strip() if heading else md_path.stem,
                 "mode": mode,
                 "used_llm": mode == "llm",
                 "hits": 0,
+                "stamp": stamp,
+                "snapshot": snapshot.name if snapshot and snapshot.is_file() else "",
                 "report_md": md_path.name,
                 "report_pdf": pdf_path.name if pdf_path.is_file() else "",
                 "legacy": True,
@@ -344,6 +357,76 @@ def load_history() -> list:
     records.sort(key=lambda item: (item.get("time", ""), item.get("report_md", "")),
                  reverse=True)
     return records
+
+
+def load_report(stamp: str) -> dict | None:
+    """历史点进去仍渲染结果页：优先读 JSON 快照，旧报告从 Markdown 反推。"""
+    if not re.fullmatch(r"\d{8}-\d{6}", stamp or ""):
+        return None
+    snapshot = OUTPUT / "{0}_result.json".format(stamp)
+    if snapshot.is_file():
+        try:
+            data = json.loads(snapshot.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            data = {}
+        if data.get("question") and data.get("answer"):
+            data["from_history"] = True
+            return data
+
+    md_path = OUTPUT / "{0}_report.md".format(stamp)
+    if not md_path.is_file():
+        return None
+    text = md_path.read_text(encoding="utf-8", errors="replace")
+    heading = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
+    answer_match = re.search(r"##\s*一、[^\n]*\n+(.*?)(?=\n##\s*二、)", text, re.DOTALL)
+    answer = answer_match.group(1).strip() if answer_match else ""
+
+    evidence = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("|") or "SRC" not in line:
+            continue
+        local = re.match(
+            r"^\|\s*\d+\s*\|\s*(SRC\d+)（([^）]*)）\s*\|\s*([ABC])\s*\|\s*(.+?)\s*\|$", line)
+        if local:
+            snippet = local.group(4).strip()
+            evidence.append({
+                "source_id": local.group(1),
+                "title": local.group(2).strip(),
+                "evidence_level": local.group(3),
+                "type": "report",
+                "file": md_path.name,
+                "text": "" if re.search(r"[\u4e00-\u9fff]", snippet) else snippet,
+                "text_zh": snippet if re.search(r"[\u4e00-\u9fff]", snippet) else "",
+            })
+            continue
+        pipeline = re.match(
+            r"^\|\s*\d+\s*\|\s*(SRC\d+)\s*\|\s*([ABC])\s*\|\s*[^|]*\|\s*([^|]*)\|\s*([^|]*)\|",
+            line)
+        if pipeline:
+            snippet = pipeline.group(4).strip()
+            evidence.append({
+                "source_id": pipeline.group(1),
+                "title": pipeline.group(3).strip(),
+                "evidence_level": pipeline.group(2),
+                "type": "report",
+                "file": md_path.name,
+                "text": "" if re.search(r"[\u4e00-\u9fff]", snippet) else snippet,
+                "text_zh": snippet if re.search(r"[\u4e00-\u9fff]", snippet) else "",
+            })
+
+    pdf_path = md_path.with_suffix(".pdf")
+    return {
+        "question": heading.group(1).strip() if heading else stamp,
+        "answer": answer,
+        "evidence": evidence,
+        "pipeline": ("五 Agent" in text or "规则模板" in text),
+        "used_llm": "模型组织" in text,
+        "search_query": "",
+        "md_path": md_path.name,
+        "pdf_path": pdf_path.name if pdf_path.is_file() else "",
+        "from_history": True,
+    }
 
 
 def search_history(records: list, query: str) -> list:
@@ -380,9 +463,13 @@ def _history_rows(records: list, query: str = "") -> str:
         question = html.escape(record.get("question", ""))
         md_name = record.get("report_md") or ""
         pdf_name = record.get("report_pdf") or ""
-        link = ('<a class="q" href="/download/{0}">{1}</a>'.format(html.escape(md_name), question)
-                if md_name and (OUTPUT / md_name).is_file() else
-                '<span class="q">{0}</span>'.format(question))
+        stamp = record.get("stamp") or ""
+        if md_name and (OUTPUT / md_name).is_file():
+            href = "/report/{0}".format(html.escape(stamp)) if stamp else (
+                "/download/{0}".format(html.escape(md_name)))
+            link = '<a class="q" href="{0}">{1}</a>'.format(href, question)
+        else:
+            link = '<span class="q">{0}</span>'.format(question)
         pdf = ('<a href="/download/{0}" title="下载 PDF">PDF</a>'.format(html.escape(pdf_name))
                if pdf_name and (OUTPUT / pdf_name).is_file() else "")
         hits = record.get("hits") or 0
@@ -527,19 +614,29 @@ def result_page(result: dict) -> bytes:
     evidence = result.get("evidence", [])
     rows = []
     for index, item in enumerate(evidence, 1):
-        text = _clip_words(item.get("text", ""), 240)
+        original = item.get("text", "")
+        translated = item.get("text_zh") or ""
+        text = _clip_words(translated or original, 240)
+        details = ""
+        if translated and original:
+            details = ('<details class="orig"><summary>英文原文</summary>'
+                       '<p>{0}</p></details>').format(
+                           html.escape(_clip_words(original, 360)))
         title = html.escape(clip_text(item.get("title") or "", 56))
         rows.append(
             '<tr><td class="src">{0}<span class="sub">{1}</span></td>'
-            '<td>{2}</td><td>{3}</td></tr>'.format(
+            '<td>{2}</td><td>{3}{4}</td></tr>'.format(
                 html.escape(item.get("source_id", "")), title or "—",
-                _level(item.get("evidence_level", "C")), html.escape(text)))
+                _level(item.get("evidence_level", "C")), html.escape(text), details))
     table = ('<div class="table-wrap"><table><thead><tr><th>来源</th><th>等级</th>'
-             '<th>原文片段</th></tr></thead><tbody>{0}</tbody></table></div>'.format(
+             '<th>中文要点（机翻）</th></tr></thead><tbody>{0}</tbody></table></div>'.format(
                  "".join(rows)) if rows else '<p class="empty">没有命中任何原文。换一组关键词，或先入库资料。</p>')
 
     pdf_name = Path(result["pdf_path"]).name if result.get("pdf_path") else ""
     md_name = Path(result["md_path"]).name if result.get("md_path") else ""
+    from_history = bool(result.get("from_history"))
+    back_href = "/#history" if from_history else "/"
+    back_label = "返回历史" if from_history else "返回提问"
     actions = []
     if pdf_name:
         actions.append('<a class="btn solid" href="/download/{0}">{1} 下载 PDF</a>'.format(
@@ -547,7 +644,7 @@ def result_page(result: dict) -> bytes:
     if md_name:
         actions.append('<a class="btn" href="/download/{0}">{1} 查看 Markdown</a>'.format(
             html.escape(md_name), icon("file")))
-    actions.append('<a class="btn" href="/">返回提问</a>')
+    actions.append('<a class="btn" href="{0}">{1}</a>'.format(back_href, back_label))
 
     if result.get("pipeline"):
         mode = "五 Agent 链路 · 规则模式"
@@ -557,7 +654,9 @@ def result_page(result: dict) -> bytes:
         note = "模型只使用下方证据组织语言，未补充证据之外的内容。"
     else:
         mode = "本地汇总 · 未调用模型"
-        note = "当前只汇总原文片段，不做推理，也没有翻译；报告里已标明「未调用模型」。"
+        note = "当前只汇总原文片段并做机翻，不做推理。"
+    if any(item.get("text_zh") for item in evidence) and "机翻" not in note:
+        note = "中文要点为机器翻译，仅供理解；引用与数字请以英文原文为准。" + note
 
     search_query = (result.get("search_query") or "").strip()
     search_line = ("检索词：{0}".format(html.escape(search_query))
@@ -569,7 +668,7 @@ def result_page(result: dict) -> bytes:
 
     body = """
 <section class="result-head">
-  <a class="crumb" href="/">{back} 返回提问</a>
+  <a class="crumb" href="{back_href}">{back} {back_label}</a>
   <h1>{question}</h1>
   {meta}
 </section>
@@ -583,7 +682,8 @@ def result_page(result: dict) -> bytes:
   <p class="card-hint"><span class="level A"></span>A 同行评审 / 标准　<span class="level B"></span>B 权威机构　<span class="level C"></span>C 待核实</p>
   {table}
 </section>""".format(
-        back=icon("back"), question=html.escape(result.get("question", "")),
+        back_href=back_href, back_label=back_label, back=icon("back"),
+        question=html.escape(result.get("question", "")),
         meta=meta, answer=html.escape(result.get("answer", "")), note=html.escape(note),
         actions="".join(actions), table=table)
     return page("调研结果 · " + result.get("question", "")[:30], body)
@@ -705,6 +805,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/health":
             return self._send(b'{"status":"ok"}', content_type="application/json")
+
+        if parsed.path.startswith("/report/"):
+            stamp = parsed.path[len("/report/"):].strip("/")
+            data = load_report(stamp)
+            if not data:
+                return self._send(page("404", "<h1>404</h1><p>找不到这份历史报告。</p>"),
+                                  status=404)
+            return self._send(result_page(data))
 
         if parsed.path.startswith("/download/"):
             return self._serve_file(parsed.path[len("/download/"):])

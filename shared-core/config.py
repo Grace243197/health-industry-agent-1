@@ -47,6 +47,8 @@ class Config(object):
         merged = {}
         merged.update(getattr(agentrc, "DEFAULTS", {}))
         merged.update(getattr(agentrc, "EXTRA_DEFAULTS", {}))
+        # 项目根 .env 作为全局配置；Agent 自己的 .env 可覆盖它
+        merged.update(read_env_file(self.base_dir.parent / ".env"))
         merged.update(read_env_file(self.base_dir / ".env"))
         merged.update({k: v for k, v in os.environ.items() if v})
         merged.update({k: str(v) for k, v in overrides.items() if v is not None})

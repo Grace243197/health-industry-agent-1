@@ -3,7 +3,7 @@
 > 本文件记录每一轮**实质改动**：改了什么、为什么改、怎么验证、怎么回滚。
 > 详细过程与实测输出在 `docs/` 下对应文档里，这里只留索引与结论。
 
-当前仓库版本：**v11-chinese-history-ui**（2026-12-01）
+当前仓库版本：**v12-chinese-output-history-web**（2026-12-02）
 
 ---
 
@@ -23,6 +23,49 @@
 | V9 | 2026-12-01 | 人工闸门搬到网页：`/kb` 审批页（批准冻结 / 归档），不需要 key | `docs/v9-approval-ui-20261201.md` |
 | V10 | 2026-12-01 | 修实跑暴露的问题：只冻结本轮来源、URL/PMID 去重、摘要截断、预检标签诚实化、空库自检失败 | `docs/v10-runtime-fixes-20261201.md` |
 | V11 | 2026-12-01 | 中文优先（术语映射）、历史提问 + 搜索、unslop 重做网页、清理旧数据 | `docs/v11-chinese-history-ui-20261201.md` |
+| V12 | 2026-12-02 | 中文答案（机翻/模型）、历史网页回看、根目录 `.env` 统一 key、相关性闸门 | `docs/v12-chinese-output-history-web-20261202.md` |
+
+---
+
+## V12（2026-12-02）逐项说明
+
+### 1. 改了什么
+
+| 路径 | 类型 | 内容 |
+|---|---|---|
+| `tools/translate.py` | 新增 | MyMemory 免费机翻 + Google 兜底 + `output/translation_cache.json` 缓存 |
+| `tools/ask_report.py` | 修改 | 证据补 `text_zh`；本地检索要求 ≥2 个主题词；结果写 `_result.json` 快照；报告中文在前、英文原文可查；链路展示报告与 PDF 也用中文要点重建 |
+| `tools/web_ui.py` | 修改 | 历史链接 `/report/<时间戳>` 渲染结果页；证据表中文为主、英文原文折叠；兼容旧 Markdown |
+| `shared-core/config.py` + 五份副本 | 修改 | 统一读取根目录 `.env`，Agent 自己的 `.env` 可覆盖 |
+| `.env.example` | 新增 | 根目录 key 模板（百炼 / Ollama） |
+| `research-collector-agent/agent/search/free.py` | 修改 | OpenAlex 只收 DOI 条目，元数据页不再入来源 |
+
+### 2. 为什么
+
+截图里「睡眠行业调研」只命中 `sleep`，却返回 CPAP 论文，且答案整段英文；历史点进去是裸 Markdown，没有“问题 + 答案 + 证据”的结构。
+
+### 3. 怎么验证
+
+- 单测：10+9+17+19+21+18 = **94 全过**。
+- `睡眠行业调研`：本地 0 条命中，返回中文“没有足够相关原文”的说明。
+- `CPAP 依从性`：中文答案 4 条 / 2 个来源；表格中文在前、英文原文可展开；PDF 中文正常。
+- 五 Agent 链路：`CPAP 依从性与心血管结局` 中文答案与 PDF 正常；快照写入 `_result.json`。
+- `/report/20261202-092515` 200，包含「返回历史」「中文要点为机器翻译」「英文原文」。
+- 根 `.env` 测试：临时写 key 后 `dispatcher-agent --check` 显示「真实模型」，测试后删除。
+
+### 4. 为什么没有直接换 Open WebUI
+
+2026-12-02 GitHub API 核实：Open WebUI 160,002 star（Svelte/FastAPI/Docker）、chatbot-ui 33,306（Next.js）、assistant-ui 13,500（React）、Gradio 44,216（Python）。它们都需要额外构建链或服务依赖，和当前「一条命令、只监听 127.0.0.1、离线可演示」冲突；本轮复用 MyMemory 翻译组件，界面继续零依赖。
+
+### 5. 怎么回滚
+
+```bash
+git revert <本轮 commit>
+```
+
+历史、快照、翻译缓存都在 `output/`（未入库），回滚代码不影响本机记录。
+
+详见 `docs/v12-chinese-output-history-web-20261202.md`。
 
 ---
 
