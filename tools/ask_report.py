@@ -594,31 +594,31 @@ def _pipeline_web_search(question: str, search_query: str) -> list[dict]:
                 continue
             fetched += 1
             title = (page_title or result.get("title", "") or url.split("/")[2])[:120]
-        # 简化版 staging 写入（只写 extracted.md，不写完整 card/registry）
-        from industry_report import _next_id, _load_registry, _save_registry
-        import datetime as _dt
-        records = _load_registry()
-        sid = _next_id(records)
-        source_dir = AGENT_KB / "sources" / sid
-        source_dir.mkdir(parents=True, exist_ok=True)
-        (source_dir / "extracted.md").write_text(text, encoding="utf-8")
-        snippet = result.get("snippet", "")[:200]
-        (AGENT_KB / "staging" / (sid + ".md")).write_text(text, encoding="utf-8")
-        record = {
-            "source_id": sid, "title": title, "type": "web_search",
-            "publisher": "web search", "publish_date": "unknown",
-            "ingest_date": _dt.date.today().isoformat(),
-            "url_or_path": url, "domain": "成人睡眠健康", "theme": "联网搜索",
-            "topics": [], "access": "public", "evidence_level": "C",
-            "notes": "Agent 调研联网搜索（Bing），自动抓取，待人工核验",
-            "extracted_path": "knowledge-agent/knowledge_base/sources/{0}/extracted.md".format(sid),
-            "path": "staging/{0}.md".format(sid),
-            "status": "staging", "approved_by": "", "version": 1,
-            "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
-        }
-        records.append(record)
-        _save_registry(records)
-        evidence.append({
+            # staging 写入（在循环内——每次抓到有效页面就写入）
+            from industry_report import _next_id, _load_registry, _save_registry
+            import datetime as _dt
+            records = _load_registry()
+            sid = _next_id(records)
+            source_dir = AGENT_KB / "sources" / sid
+            source_dir.mkdir(parents=True, exist_ok=True)
+            (source_dir / "extracted.md").write_text(text, encoding="utf-8")
+            snippet = result.get("snippet", "")[:200]
+            (AGENT_KB / "staging" / (sid + ".md")).write_text(text, encoding="utf-8")
+            record = {
+                "source_id": sid, "title": title, "type": "web_search",
+                "publisher": "web search", "publish_date": "unknown",
+                "ingest_date": _dt.date.today().isoformat(),
+                "url_or_path": url, "domain": "成人睡眠健康", "theme": "联网搜索",
+                "topics": [], "access": "public", "evidence_level": "C",
+                "notes": "Agent 调研联网搜索（Bing），自动抓取，待人工核验",
+                "extracted_path": "knowledge-agent/knowledge_base/sources/{0}/extracted.md".format(sid),
+                "path": "staging/{0}.md".format(sid),
+                "status": "staging", "approved_by": "", "version": 1,
+                "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+            }
+            records.append(record)
+            _save_registry(records)
+            evidence.append({
             "source_id": sid, "title": title, "evidence_level": "C",
             "type": "web_search", "file": "staging/{0}.md".format(sid),
             "text": clip_text(text[:1000], 500),
