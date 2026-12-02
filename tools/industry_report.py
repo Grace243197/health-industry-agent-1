@@ -191,9 +191,9 @@ def _add_search_sources(question: str, records: list) -> list[dict]:
             seen_urls.add(url)
             # 抓取正文
             try:
-                text = fetch_page(url, timeout=10)
+                text, page_title = fetch_page(url, timeout=10)
             except Exception:                               # noqa: BLE001
-                text = None
+                text, page_title = None, ""
             if not text or len(text) < 200:
                 continue
             fetched_count += 1
@@ -201,7 +201,8 @@ def _add_search_sources(question: str, records: list) -> list[dict]:
             source_dir = KB / "sources" / sid
             source_dir.mkdir(parents=True, exist_ok=True)
             (source_dir / "extracted.md").write_text(text, encoding="utf-8")
-            title = result.get("title", "")[:120]
+            # 优先用页面真实 <title>，次用搜索结果标题，再次用域名
+            title = (page_title or result.get("title", "") or url.split("/")[2])[:120]
             publisher = result.get("source", "web") + " search"
             card = "\n".join([
                 "# {0}".format(title),

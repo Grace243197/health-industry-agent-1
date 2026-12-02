@@ -147,8 +147,11 @@ def search_web(query: str, max_results: int = 5) -> list[dict]:
     return _ddgs_search(query, max_results)
 
 
-def fetch_page(url: str, timeout: int = 10) -> str | None:
-    """抓取单个网页，返回纯文本（去标签）。失败返回 None。"""
+def fetch_page(url: str, timeout: int = 10) -> tuple[str | None, str]:
+    """抓取单个网页，返回 (纯文本, 页面标题)。
+
+    纯文本去标签后最多 6000 字符；失败返回 (None, "")。
+    """
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -158,9 +161,12 @@ def fetch_page(url: str, timeout: int = 10) -> str | None:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
     except Exception:
-        return None
-    # 去掉 script / style，再去标签
+        return None, ""
+    # 提取 <title>
+    title_match = re.search(r'(?is)<title[^>]*>(.*?)</title>', raw)
+    page_title = _html.unescape(re.sub(r'\s+', ' ', title_match.group(1) if title_match else "")).strip()
+    # 去掉 script / style / nav / footer / header，再去标签
     text = re.sub(r'(?is)<(script|style|nav|footer|header).*?</\1>', ' ', raw)
     text = re.sub(r'(?s)<[^>]+>', ' ', text)
     text = _html.unescape(re.sub(r'\s+', ' ', text)).strip()
-    return text[:6000]  # 最多取 6000 字符
+    return text[:6000], page_title
