@@ -534,20 +534,26 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
 
 
 def _pipeline_web_search(question: str, search_query: str) -> list[dict]:
-    """Agent 调研模式的联网搜索：搜 Bing → 抓取前 3 页 → 写入 staging → 返回证据。
+    """Agent 调研模式的联网搜索：从中文问题提取领域专业词构造 Bing 搜索。
 
-    Bing 对 "research" 过于敏感（全引向期刊/字典），因此去掉该词，改用领域关键词。
+    通用词（health/sleep/industry）在 Bing 里全返回字典/期刊页，
+    因此改用 zh_terms 里的专业词（sleep apnea/CPAP/polysomnography）组合搜索。
     """
     import datetime as _datetime
     evidence: list[dict] = []
-    # 从 search_query 中移除 "research" 避免 Bing 全返回期刊页
-    clean = (search_query or question).replace("research", "").replace("Research", "").strip()
-    if not clean:
-        clean = "sleep apnea industry"
+    # 从中文问题提取领域专业词（跳过太泛的词）
+    domain_words = expand_terms(question)
+    skip = {"health", "sleep", "research", "industry", "market", "adult",
+            "monitoring", "evidence", "standard", "policy", "cost", "insurance",
+            "guideline", "wearable"}
+    concrete = [w for w in domain_words if w.lower() not in skip]
+    if not concrete:
+        concrete = ["sleep apnea", "CPAP", "polysomnography", "sleep monitoring"]
+    core = " ".join(concrete[:4])
     queries = [
-        clean + " market size report 2025",
-        clean + " industry trends analysis",
-        clean + " 市场 行业 报告",
+        core + " market size report 2025",
+        core + " industry analysis trends",
+        core + " 市场规模 行业分析",
     ]
     seen_urls: set[str] = set()
     fetched = 0
