@@ -536,22 +536,22 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
 def _pipeline_web_search(question: str, search_query: str) -> list[dict]:
     """Agent 调研模式的联网搜索：搜 Bing → 抓取前 3 页 → 写入 staging → 返回证据。
 
-    用原始中文问题 + "市场 规模 行业 报告" 增补搜索词，英文 query 加 "market report"。
+    Bing 对 "research" 过于敏感（全引向期刊/字典），因此去掉该词，改用领域关键词。
     """
     import datetime as _datetime
     evidence: list[dict] = []
-    # 构建更好的搜索词：原始问题 + 行业关键词
-    queries = [question]
-    if search_query and search_query != question:
-        queries.append(search_query)
-    # 加行业/市场关键词变体
-    if any(ch in question for ch in "调研行业市场入职就业招聘"):
-        queries.append(question + " 市场规模 行业报告 2025")
-    if search_query:
-        queries.append(search_query + " market size industry report")
+    # 从 search_query 中移除 "research" 避免 Bing 全返回期刊页
+    clean = (search_query or question).replace("research", "").replace("Research", "").strip()
+    if not clean:
+        clean = "sleep apnea industry"
+    queries = [
+        clean + " market size report 2025",
+        clean + " industry trends analysis",
+        clean + " 市场 行业 报告",
+    ]
     seen_urls: set[str] = set()
     fetched = 0
-    for query in queries[:3]:  # 最多搜 3 次
+    for query in queries:
         if fetched >= 3:
             break
         try:
