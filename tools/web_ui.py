@@ -30,6 +30,7 @@ from pathlib import Path
 
 from ask_report import (HISTORY, OUTPUT, ROOT, answer_question, clip_text,
                         default_model, model_configured)
+from industry_report import generate as generate_industry_report
 from zh_terms import to_english_query
 
 FILE_PATTERN = re.compile(r"^\d{8}-\d{6}_report\.(pdf|md)$")
@@ -257,6 +258,24 @@ details.orig p { margin: 6px 0 0; line-height: 1.6; white-space: pre-wrap; }
 .topic-body ul { margin: 8px 0; padding-left: 22px; color: var(--ink-2); }
 .topic-body li { margin: 4px 0; line-height: 1.7; }
 .topic-body code { font-family: var(--mono); font-size: 12px; background: var(--raised); padding: 1px 4px; border-radius: 4px; }
+#progress {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
+  background: rgba(17, 24, 39, .55); backdrop-filter: blur(3px);
+}
+#progress[hidden] { display: none; }
+.progress-card {
+  width: min(420px, calc(100vw - 40px)); background: var(--card);
+  border-radius: 18px; padding: 24px; border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+}
+.progress-card strong { font-size: 16px; font-weight: 500; }
+.progress-card p { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+.progress-bar { height: 4px; margin-top: 16px; border-radius: 999px; background: var(--raised); overflow: hidden; }
+.progress-bar span { display: block; height: 100%; width: 100%; background: var(--accent); transform-origin: left; animation: fill 90s linear forwards; }
+@keyframes fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.progress-steps { margin: 12px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.progress-steps li { padding: 3px 0; }
+.progress-steps li.on { color: var(--ink); }
 .inline-form { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 .tiny-input { width: 96px; height: 30px; padding: 0 8px; font-size: 12px; }
 footer {
@@ -276,6 +295,73 @@ footer {
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+"""
+
+
+PROGRESS_HTML = """
+<div id="progress" hidden>
+  <div class="progress-card" role="status" aria-live="polite">
+    <strong>正在生成报告</strong>
+    <p id="progress-step">准备中</p>
+    <div class="progress-bar"><span></span></div>
+    <ul class="progress-steps" id="progress-steps"></ul>
+    <p>复杂问题可能需要 30–90 秒，请不要关闭页面。</p>
+  </div>
+</div>
+<script>
+(function () {
+  var form = document.querySelector('form[action="/ask"]');
+  if (!form) return;
+  var box = document.getElementById('progress');
+  var stepEl = document.getElementById('progress-step');
+  var listEl = document.getElementById('progress-steps');
+  form.addEventListener('submit', function (event) {
+    event.preventDefault();
+    var checked = form.querySelector('input[name="mode"]:checked');
+    var mode = checked ? checked.value : 'industry';
+    var steps = mode === 'industry'
+      ? ['读取 9 个主题页', '抓取公开机构资料', '模型撰写四方向报告', '导出 PDF']
+      : (mode === 'agent'
+        ? ['采集来源', '入库 / 冻结', '规则校验', '模型组织答案', '导出 PDF']
+        : ['检索知识库', '模型组织答案', '导出 PDF']);
+    box.hidden = false;
+    listEl.innerHTML = steps.map(function (text) {
+      return '<li>' + text + '</li>';
+    }).join('');
+    var index = 0;
+    stepEl.textContent = steps[0];
+    listEl.children[0].className = 'on';
+    var timer = setInterval(function () {
+      index = Math.min(index + 1, steps.length - 1);
+      stepEl.textContent = steps[index];
+      Array.prototype.forEach.call(listEl.children, function (item, i) {
+        item.className = i <= index ? 'on' : '';
+      });
+    }, 5000);
+    fetch('/ask', { method: 'POST', body: new FormData(form) })
+      .then(function (response) {
+        return response.text().then(function (text) {
+          return { ok: response.ok, text: text };
+        });
+      })
+      .then(function (result) {
+        clearInterval(timer);
+        if (!result.ok) {
+          stepEl.textContent = '生成失败，请返回重试';
+          return;
+        }
+        document.open();
+        document.write(result.text);
+        document.close();
+        window.scrollTo(0, 0);
+      })
+      .catch(function (error) {
+        clearInterval(timer);
+        stepEl.textContent = '请求失败：' + error;
+      });
+  });
+})();
+</script>
 """
 
 
@@ -598,7 +684,8 @@ def home(query: str = "", error: str = "") -> bytes:
         <textarea id="q" name="q" placeholder="例如：帮我调研一下睡眠健康行业情况" autofocus required></textarea>
         <div class="form-row">
           <div class="mode-group" role="radiogroup" aria-label="运行模式">
-            <label><input type="radio" name="mode" value="agent" checked>Agent 调研</label>
+            <label><input type="radio" name="mode" value="industry" checked>行业报告</label>
+            <label><input type="radio" name="mode" value="agent">Agent 调研</label>
             <label><input type="radio" name="mode" value="quick">快速问答</label>
           </div>
           <label class="check">模型 {model_select}</label>
@@ -638,7 +725,7 @@ def home(query: str = "", error: str = "") -> bytes:
         search_icon=icon("search"), search_value=search_value,
         rows=_history_rows(matched, query), stats=_kb_stats(), model_text=html.escape(model_text),
         model_select=_model_select(current_model))
-    return page("睡眠监测调研 · 提问与报告", body)
+    return page("睡眠监测调研 · 提问与报告", body + PROGRESS_HTML)
 
 
 def result_page(result: dict) -> bytes:
@@ -690,7 +777,11 @@ def result_page(result: dict) -> bytes:
             html.escape(md_name), icon("file")))
     actions.append('<a class="btn" href="{0}">{1}</a>'.format(back_href, back_label))
 
-    if result.get("pipeline") and result.get("used_llm"):
+    if result.get("industry"):
+        mode = "四方向行业报告 · {0}".format("模型组织" if result.get("used_llm") else "规则汇总")
+        note = ("覆盖 R&D / Clinics / Administration / Public Communication + 代表岗位 + 跨方向综合；"
+                "公开机构页面自动抓取后进入 staging，冻结仍需人工批准。")
+    elif result.get("pipeline") and result.get("used_llm"):
         mode = "五 Agent 链路 · 模型组织 · {0}".format(result.get("model") or "模型")
         note = ("采集、冻结、校验由 Agent 完成；答案由模型基于证据组织。"
                 "校验仍是规则重合度抽检（independent=false），不是独立复核。")
@@ -1015,9 +1106,13 @@ class Handler(BaseHTTPRequestHandler):
 
         search_query = to_english_query(question)
         try:
-            result = answer_question(question, top_k=6, use_llm=self.use_llm, make_pdf=True,
-                                     pipeline=use_pipeline, approve=approve,
-                                     search_query=search_query, model=model)
+            if mode == "industry":
+                result = generate_industry_report(question, model=model)
+            else:
+                result = answer_question(question, top_k=6, use_llm=self.use_llm,
+                                         make_pdf=True, pipeline=use_pipeline,
+                                         approve=approve, search_query=search_query,
+                                         model=model)
         except Exception as exc:                             # noqa: BLE001
             return self._send(
                 page("出错了", "<section class='result-head'><h1>生成失败</h1></section>"

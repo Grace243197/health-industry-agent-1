@@ -307,6 +307,32 @@ def _key_looks_usable(key: str) -> bool:
     return len(value) >= 8
 
 
+def chat(prompt: str, model_name: str = "", timeout: int = 180) -> tuple[str, bool]:
+    """通用模型调用；无 key / 调用失败返回 ("", False)。"""
+    key = _api_key()
+    if not key:
+        return "", False
+    payload = {
+        "model": model_name or _model_name(),
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.2,
+        "max_tokens": 2600,
+    }
+    request = urllib.request.Request(
+        _base_url().rstrip("/") + "/chat/completions",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.loads(response.read().decode("utf-8", errors="replace"))
+        content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+        return content.strip(), bool(content.strip())
+    except Exception:                                        # noqa: BLE001
+        return "", False
+
+
 def write_answer(question: str, evidence: list[dict], model_name: str = "") -> tuple[str, bool]:
     """用证据组织答案。返回 (答案文本, 是否真的调用了模型)。"""
     key = _api_key()
