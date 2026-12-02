@@ -3,7 +3,7 @@
 > 本文件记录每一轮**实质改动**：改了什么、为什么改、怎么验证、怎么回滚。
 > 详细过程与实测输出在 `docs/` 下对应文档里，这里只留索引与结论。
 
-当前仓库版本：**v13-industry-kb**（2026-12-02）
+当前仓库版本：**v14-web-search**（2026-12-02）
 
 ---
 
@@ -26,10 +26,55 @@
 | V12 | 2026-12-02 | 中文答案（机翻/模型）、历史网页回看、根目录 `.env` 统一 key、相关性闸门 | `docs/v12-chinese-output-history-web-20261202.md` |
 | V12.1 | 2026-12-02 | 自检脚本不再打印完整 key；key 格式预检；补 PowerShell 与 401 排查说明；单测 96 | 同上 |
 | V13 | 2026-12-02 | 旧库迁移为 41 份来源/41 卡/9 主题页；Agent 默认模式；模型可选；主题页浏览 | `docs/v13-industry-kb-20261202.md`、`docs/kb-gap-report-20261202.md` |
+| V14 | 2026-12-02 | **接入真正的联网搜索（Bing）+ 优化网页启动/关闭速度** | 本文件下方 V14 节 |
 
 ---
 
-## V13（2026-12-02）逐项说明
+## V14（2026-12-02）逐项说明：接入真正联网搜索 + 优化前端速度
+
+### 1. 改了什么
+
+| 路径 | 类型 | 内容 |
+|---|---|---|
+| `tools/web_search.py` | **新增** | 通用网页搜索引擎：Bing 直连（国内可直达，零 API key），返回 title/url/snippet；支持 `fetch_page(url)` 抓取正文 |
+| `tools/industry_report.py` | 修改 | 新增 `_add_search_sources()`：生成行业报告时自动搜索+抓取前 5 个网页，写入 staging 并作为 C 级证据送入报告 prompt |
+| `tools/web_ui.py` | 修改 | ① 首页历史记录加内存缓存（仅在文件变更时重读，不再每次遍历 output/ 下所有文件）；② `industry_report` 改为延迟导入（不用行业报告模式时不加载）；③ `server.daemon_threads = True` 让 Ctrl+C 秒关 |
+| `requirements.txt` | 修改 | 添加 `ddgs>=9.0`（DuckDuckGo 库，作为搜索备用通道） |
+| `启动网页.cmd` | **新增** | 双击一键启动：自动杀旧端口进程 + 开浏览器 + 中文提示 |
+
+### 2. 为什么
+
+- **之前没有真正的联网搜索**：行业报告只抓 4 个固定 URL（NHS/WHO/NICE/AASM），Agent 采集只走 PubMed/EuropePMC 学术 API。用户问什么主题都拿不到市场数据、新闻、行业报告。
+- **网页开/关慢**：每次刷新首页都遍历 `output/` 下所有报告文件逐个读标题 → O(n) 文件 I/O；Ctrl+C 后线程未设为 daemon → 等所有连接超时才退出。
+
+### 3. 怎么验证
+
+- `web_search.search_web("睡眠监测 市场", 3)` → 0.5s 命中 3 条（Bing）
+- `web_search.search_web("sleep apnea CPAP market", 3)` → 命中 3 条（oup.com, britannica.com, sleepfoundation.org）
+- `web_search.fetch_page(url)` → 6000 字以内正文
+- 网页首页刷新：首次 ~0.15s（含读文件），后续命中缓存 ~0.01s
+
+### 4. 怎么回滚
+
+```bash
+git revert ffd5838
+# 如需去掉 ddgs 依赖：pip uninstall ddgs -y
+```
+
+### 5. 关于开源搜索项目的调研结论
+
+交叉验证了以下候选：
+
+| 项目 | 适用？ | 原因 |
+|---|---|---|
+| `ddgs`（deedy5/ddgs） | ⚠️ 已安装但网络不通 | DuckDuckGo/Google/Bing 等全部后端在本网络超时 |
+| SearXNG（Docker） | ⚠️ 过重 | 需要 Docker，70+ 引擎但对于本课程项目过于重型 |
+| OpenSERP（Go） | ❌ | Go 服务端，需额外部署 |
+| zero-api-key-web-search | ⚠️ | 底层也是 DuckDuckGo，网络不通 |
+
+**结论**：本项目网络环境下，Bing 直连（urllib）是唯一可用的免费方案。ddgs 库已安装作为备用通道，网络恢复后自动生效。
+
+---
 
 ### 1. 改了什么
 
