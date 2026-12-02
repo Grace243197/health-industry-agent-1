@@ -93,6 +93,8 @@ class History(unittest.TestCase):
         page = web_ui.home().decode("utf-8")
         self.assertIn("历史提问", page)
         self.assertIn('name="q"', page)
+        self.assertIn('name="model"', page)
+        self.assertIn('name="mode"', page)
         filtered = web_ui.home(query="不存在").decode("utf-8")
         self.assertIn("没有匹配", filtered)
 
@@ -108,12 +110,13 @@ class History(unittest.TestCase):
             "evidence_level": "A", "path": "frozen/SRC001.md"}, ensure_ascii=False) + "\n",
             encoding="utf-8")
 
-    def test_irrelevant_terms_rejected(self):
+    def test_broad_terms_do_not_block(self):
         self._write_kb("CPAP adherence improves outcomes in adults with sleep apnea.")
+        # “行业/市场/调研”是泛词，不该把 sleep 来源挡掉
+        self.assertTrue(ask_report._agent_kb_evidence(["sleep", "industry"], 6))
+        # 两个具体词都不在原文时，仍然拒绝
         self.assertEqual(
-            ask_report._agent_kb_evidence(["sleep", "industry"], 6), [])
-        self.assertTrue(
-            ask_report._agent_kb_evidence(["cpap", "adherence"], 6))
+            ask_report._agent_kb_evidence(["cpap", "insomnia"], 6), [])
 
     def test_load_report_from_snapshot(self):
         (self.output / "20261201-120000_result.json").write_text(json.dumps({

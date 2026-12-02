@@ -56,7 +56,7 @@ def load_claims(claims_dir: Path) -> list:
 
     for path in sorted(claims_dir.glob("*.md")):
         text = path.read_text(encoding="utf-8", errors="replace")
-        ids = re.findall(r"SRC\d{3}", text)
+        ids = re.findall(r"(?:SRC|S)\d{3}", text)
         match = re.search(r"(?:claim_text|statement)\s*[:：]\s*(.+)", text)
         claims.append({
             "claim_id": path.stem,
@@ -93,7 +93,7 @@ def check_one(claim: dict, sources_dir: Path) -> dict:
                 "method": "rule_overlap", "independent": False}
 
     # 先去掉 SRC001 这类编号，免得把来源编号当成"数字证据"
-    cleaned = re.sub(r"SRC\d+", " ", statement)
+    cleaned = re.sub(r"(?:SRC|S)\d+", " ", statement)
     numbers = [n for n in re.findall(r"\d+(?:\.\d+)?", cleaned)]
     missing_numbers = [n for n in numbers if n not in source_text]
 

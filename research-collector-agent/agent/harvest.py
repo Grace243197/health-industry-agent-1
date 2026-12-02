@@ -28,7 +28,7 @@ WALL_HINTS = ("cookies must be enabled", "enable cookies", "access denied",
               "403 forbidden", "captcha")
 URL_LINE_RE = re.compile(r"^\s*-\s*url_or_path\s*[:：]\s*(\S+)",
                          re.MULTILINE | re.IGNORECASE)
-ID_LINE_RE = re.compile(r"^\s*-\s*source_id\s*[:：]\s*(SRC\d+)",
+ID_LINE_RE = re.compile(r"^\s*-\s*source_id\s*[:：]\s*((?:SRC|S)\d+)",
                         re.MULTILINE | re.IGNORECASE)
 
 

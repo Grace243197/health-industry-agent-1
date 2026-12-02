@@ -29,13 +29,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from ask_report import (HISTORY, OUTPUT, ROOT, answer_question, clip_text,
-                        model_configured)
+                        default_model, model_configured)
 from zh_terms import to_english_query
 
 FILE_PATTERN = re.compile(r"^\d{8}-\d{6}_report\.(pdf|md)$")
 STAMP_PATTERN = re.compile(r"^(\d{8}-\d{6})_report\.md$")
 KNOWLEDGE_CLI = ROOT / "knowledge-agent" / "run_cli.py"
 KB_REGISTRY = ROOT / "knowledge-agent" / "knowledge_base" / "registry.jsonl"
+KB_TOPICS = ROOT / "knowledge-agent" / "knowledge_base" / "topics"
+MODEL_OPTIONS = [
+    ("qwen3.6-flash", "qwen3.6-flash · 快"),
+    ("qwen3.7-plus", "qwen3.7-plus · 强"),
+    ("qwen3.8-max", "qwen3.8-max · 最强"),
+    ("glm-5", "glm-5"),
+    ("kimi-k2.5", "kimi-k2.5"),
+    ("deepseek-v4-pro", "deepseek-v4-pro"),
+]
 
 ICONS = {
     "search": '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -158,6 +167,14 @@ textarea:focus, input[type=text]:focus {
 }
 .check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
 .check input { accent-color: var(--accent); }
+select {
+  height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--raised); color: var(--ink); font: inherit; font-size: 13px;
+}
+.mode-group { display: inline-flex; gap: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+.mode-group label { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 7px; font-size: 13px; cursor: pointer; }
+.mode-group label:has(input:checked) { background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+.mode-group input { accent-color: var(--accent); }
 .approve { width: 120px; height: 34px; padding: 0 10px; font-size: 13px; }
 .primary {
   display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 20px;
@@ -233,6 +250,13 @@ details.orig p { margin: 6px 0 0; line-height: 1.6; white-space: pre-wrap; }
 .notice { margin: 0 0 16px; padding: 12px 14px; border-radius: 10px; font-size: 13px; }
 .notice.ok { background: var(--accent-soft); color: #115e59; }
 .notice.bad { background: #fef2f2; color: var(--bad); }
+.topic-body h1 { font-size: 24px; margin: 0 0 16px; }
+.topic-body h2 { font-size: 17px; margin: 24px 0 10px; font-weight: 500; }
+.topic-body h3 { font-size: 15px; margin: 18px 0 8px; font-weight: 500; }
+.topic-body p { margin: 8px 0; color: var(--ink-2); line-height: 1.75; }
+.topic-body ul { margin: 8px 0; padding-left: 22px; color: var(--ink-2); }
+.topic-body li { margin: 4px 0; line-height: 1.7; }
+.topic-body code { font-family: var(--mono); font-size: 12px; background: var(--raised); padding: 1px 4px; border-radius: 4px; }
 .inline-form { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 .tiny-input { width: 96px; height: 30px; padding: 0 8px; font-size: 12px; }
 footer {
@@ -386,7 +410,7 @@ def load_report(stamp: str) -> dict | None:
         if not line.startswith("|") or "SRC" not in line:
             continue
         local = re.match(
-            r"^\|\s*\d+\s*\|\s*(SRC\d+)（([^）]*)）\s*\|\s*([ABC])\s*\|\s*(.+?)\s*\|$", line)
+            r"^\|\s*\d+\s*\|\s*((?:SRC|S)\d{3})（([^）]*)）\s*\|\s*([ABC])\s*\|\s*(.+?)\s*\|$", line)
         if local:
             snippet = local.group(4).strip()
             evidence.append({
@@ -400,7 +424,7 @@ def load_report(stamp: str) -> dict | None:
             })
             continue
         pipeline = re.match(
-            r"^\|\s*\d+\s*\|\s*(SRC\d+)\s*\|\s*([ABC])\s*\|\s*[^|]*\|\s*([^|]*)\|\s*([^|]*)\|",
+            r"^\|\s*\d+\s*\|\s*((?:SRC|S)\d{3})\s*\|\s*([ABC])\s*\|\s*[^|]*\|\s*([^|]*)\|\s*([^|]*)\|",
             line)
         if pipeline:
             snippet = pipeline.group(4).strip()
@@ -451,6 +475,17 @@ def _level(level: str) -> str:
     return '<span class="level {0}"></span>{0}'.format(value)
 
 
+def _model_select(current: str) -> str:
+    options = list(MODEL_OPTIONS)
+    if current and current not in [value for value, _ in options]:
+        options.insert(0, (current, current + " · 当前配置"))
+    body = "".join(
+        '<option value="{0}"{1}>{2}</option>'.format(
+            html.escape(value), " selected" if value == current else "", html.escape(label))
+        for value, label in options)
+    return '<select name="model" aria-label="模型">{0}</select>'.format(body)
+
+
 def _history_rows(records: list, query: str = "") -> str:
     if not records:
         if query.strip():
@@ -491,10 +526,14 @@ def _latest_preview() -> str:
         if not md_name or not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        match = re.search(r"## 一、[^\n]*\n+(?:> [^\n]*\n+)*\s*-\s+(.+)", text)
-        if not match:
+        section = re.search(r"##\s*一、[^\n]*\n+(.*?)(?=\n##\s*二、)", text, re.DOTALL)
+        if not section:
             continue
-        excerpt = _clip_words(match.group(1).strip(), 180)
+        lines = [line.strip() for line in section.group(1).splitlines()
+                 if line.strip() and not line.strip().startswith(">")]
+        if not lines:
+            continue
+        excerpt = _clip_words(lines[0].lstrip("- ").strip(), 180)
         sources = record.get("source_ids") or []
         chips = "".join('<span class="chip">{0}</span>'.format(html.escape(str(sid)))
                         for sid in sources[:4])
@@ -537,6 +576,7 @@ def home(query: str = "", error: str = "") -> bytes:
     matched = search_history(records, query)
     error_html = '<p class="notice bad">{0}</p>'.format(html.escape(error)) if error else ""
     model_text = "已配置 key" if model_configured() else "规则模式"
+    current_model = default_model()
     search_value = html.escape(query or "")
     count_line = ("共 {0} 条匹配".format(len(matched)) if query.strip()
                   else "最近 {0} 条".format(min(len(matched), 40)))
@@ -555,15 +595,19 @@ def home(query: str = "", error: str = "") -> bytes:
       {error}
       <form method="post" action="/ask">
         <label class="card-hint" for="q">问题</label>
-        <textarea id="q" name="q" placeholder="例如：CPAP 依从性与心血管结局" autofocus required></textarea>
+        <textarea id="q" name="q" placeholder="例如：帮我调研一下睡眠健康行业情况" autofocus required></textarea>
         <div class="form-row">
-          <div class="check-group" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
-            <label class="check"><input type="checkbox" name="pipeline" value="1">五 Agent 链路</label>
-            <label class="check">批准人 <input class="approve" type="text" name="approve" placeholder="姓名"></label>
+          <div class="mode-group" role="radiogroup" aria-label="运行模式">
+            <label><input type="radio" name="mode" value="agent" checked>Agent 调研</label>
+            <label><input type="radio" name="mode" value="quick">快速问答</label>
           </div>
+          <label class="check">模型 {model_select}</label>
+        </div>
+        <div class="form-row">
+          <label class="check">批准人 <input class="approve" type="text" name="approve" placeholder="姓名"></label>
           <button class="primary" type="submit">生成报告</button>
         </div>
-        <p class="hint">中文可直接提问，系统会把常见术语映射成英文检索词；报告标题保留原问题。</p>
+        <p class="hint">Agent 调研＝采集→知识库→生成→校验→PDF；快速问答＝本地检索＋模型组织中文答案。批准人用于冻结本轮新采来源，不填则只用已有基线。</p>
       </form>
     </section>
     <section class="card" id="history">
@@ -586,13 +630,14 @@ def home(query: str = "", error: str = "") -> bytes:
     </div>
     <div class="card">
       <h2 class="card-title">怎么用</h2>
-      <p class="card-hint">1. 输入问题，直接生成报告<br>2. 需要新资料时勾选五 Agent 链路并填批准人<br>3. 在结果页下载 PDF，或在历史里回看</p>
+      <p class="card-hint">1. 输入问题，选 Agent 调研或快速问答<br>2. Agent 调研会采集、冻结、生成、校验；批准人用于冻结新来源<br>3. 在结果页下载 PDF，或在历史里回看</p>
     </div>
   </aside>
 </div>""".format(
         preview=_latest_preview(), error=error_html, count_line=html.escape(count_line),
         search_icon=icon("search"), search_value=search_value,
-        rows=_history_rows(matched, query), stats=_kb_stats(), model_text=html.escape(model_text))
+        rows=_history_rows(matched, query), stats=_kb_stats(), model_text=html.escape(model_text),
+        model_select=_model_select(current_model))
     return page("睡眠监测调研 · 提问与报告", body)
 
 
@@ -645,11 +690,15 @@ def result_page(result: dict) -> bytes:
             html.escape(md_name), icon("file")))
     actions.append('<a class="btn" href="{0}">{1}</a>'.format(back_href, back_label))
 
-    if result.get("pipeline"):
+    if result.get("pipeline") and result.get("used_llm"):
+        mode = "五 Agent 链路 · 模型组织 · {0}".format(result.get("model") or "模型")
+        note = ("采集、冻结、校验由 Agent 完成；答案由模型基于证据组织。"
+                "校验仍是规则重合度抽检（independent=false），不是独立复核。")
+    elif result.get("pipeline"):
         mode = "五 Agent 链路 · 规则模式"
         note = "本页由规则模板出稿；校验是规则重合度抽检（independent=false），不是独立复核。"
     elif result.get("used_llm"):
-        mode = "模型组织 · 仅限证据"
+        mode = "模型组织 · {0}".format(result.get("model") or "模型")
         note = "模型只使用下方证据组织语言，未补充证据之外的内容。"
     else:
         mode = "本地汇总 · 未调用模型"
@@ -705,6 +754,88 @@ def load_kb_records() -> list:
         except json.JSONDecodeError:
             continue
     return records
+
+
+def _md_to_html(text: str) -> str:
+    """极简 Markdown 渲染：标题、列表、段落、粗体，够读主题页。"""
+    out, in_list = [], False
+
+    def inline(value):
+        value = html.escape(value)
+        value = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", value)
+        value = re.sub(r"`([^`]+)`", r"<code>\1</code>", value)
+        return value
+
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not line:
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            continue
+        heading = re.match(r"^(#{1,3})\s+(.*)$", line)
+        if heading:
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            level = len(heading.group(1))
+            out.append("<h{0}>{1}</h{0}>".format(level, inline(heading.group(2))))
+            continue
+        bullet = re.match(r"^\s*[-*]\s+(.*)$", line)
+        if bullet:
+            if not in_list:
+                out.append("<ul>")
+                in_list = True
+            out.append("<li>{0}</li>".format(inline(bullet.group(1))))
+            continue
+        if in_list:
+            out.append("</ul>")
+            in_list = False
+        out.append("<p>{0}</p>".format(inline(line)))
+    if in_list:
+        out.append("</ul>")
+    return "".join(out)
+
+
+def topics_page() -> bytes:
+    files = sorted(KB_TOPICS.glob("*.md")) if KB_TOPICS.is_dir() else []
+    rows = []
+    for path in files:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        heading = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
+        title = heading.group(1).strip() if heading else path.stem
+        rows.append('<li class="hist"><time>{0}</time><a class="q" href="/kb/topic/{1}">{2}</a>'
+                    '<span class="meta">主题页</span></li>'.format(
+                        path.stem.split("_")[0], html.escape(path.name), html.escape(title)))
+    body = """<section class="result-head">
+  <a class="crumb" href="/kb">{back} 返回审批台</a>
+  <h1>主题页</h1>
+  <p class="meta"><span>{n} 个主题页</span><span>每个方向 2 页 + 跨方向 1 页</span></p>
+</section>
+<section class="card"><ul class="list">{rows}</ul></section>""".format(
+        back=icon("back"), n=len(files),
+        rows="".join(rows) or '<p class="empty">还没有主题页。</p>')
+    return page("知识库主题页", body)
+
+
+def topic_page(name: str) -> bytes:
+    if not re.fullmatch(r"[A-Za-z0-9_\-]+\.md", name or ""):
+        return page("404", "<h1>404</h1><p>主题页不存在。</p>")
+    path = (KB_TOPICS / name).resolve()
+    if not path.is_file() or not str(path).startswith(str(KB_TOPICS.resolve())):
+        return page("404", "<h1>404</h1><p>主题页不存在。</p>")
+    text = path.read_text(encoding="utf-8", errors="replace")
+    heading = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
+    title = heading.group(1).strip() if heading else name
+    body = """<section class="result-head">
+  <a class="crumb" href="/kb/topics">{back} 返回主题页</a>
+  <h1>{title}</h1>
+  <p class="meta"><span>{name}</span><span>来自多份来源的综合页</span></p>
+</section>
+<section class="card topic-body">{content}</section>""".format(
+        back=icon("back"), title=html.escape(title), name=html.escape(name),
+        content=_md_to_html(text))
+    return page(title, body)
 
 
 def kb_page(message: str = "", ok: bool = True) -> bytes:
@@ -767,12 +898,17 @@ def kb_page(message: str = "", ok: bool = True) -> bytes:
 <section class="card">
   <h2 class="card-title">共 {n} 条</h2>
   <p class="card-hint">{stats}</p>
+  <p class="card-hint">批准人用于把 staging 冻进基线，不影响提问；Agent 调研时填了才会冻结本轮新采来源。</p>
   <div class="table-wrap">
     <table><thead><tr><th>来源</th><th>等级</th><th>状态</th><th>版本</th><th>操作</th></tr></thead>
     <tbody>{rows}</tbody></table>
   </div>
-</section>""".format(notice=notice, n=len(records), stats=html.escape(stats),
-                     rows="".join(rows))
+</section>
+<div class="actions">
+  <a class="btn" href="/kb/topics">{book} 查看主题页</a>
+  <a class="btn" href="/">返回提问</a>
+</div>""".format(notice=notice, n=len(records), stats=html.escape(stats),
+                     rows="".join(rows), book=icon("file"))
     return page("知识库审批", body)
 
 
@@ -805,6 +941,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/kb":
             return self._send(kb_page())
+
+        if parsed.path == "/kb/topics":
+            return self._send(topics_page())
+
+        if parsed.path.startswith("/kb/topic/"):
+            name = urllib.parse.unquote(parsed.path[len("/kb/topic/"):])
+            return self._send(topic_page(name))
 
         if parsed.path == "/health":
             return self._send(b'{"status":"ok"}', content_type="application/json")
@@ -860,8 +1003,12 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
         fields = urllib.parse.parse_qs(raw)
         question = (fields.get("q") or [""])[0].strip()
-        use_pipeline = (fields.get("pipeline") or [""])[0] == "1"
+        mode = (fields.get("mode") or ["agent"])[0].strip()
+        if mode not in ("agent", "quick"):
+            mode = "agent"
+        use_pipeline = mode == "agent" or (fields.get("pipeline") or [""])[0] == "1"
         approve = (fields.get("approve") or [""])[0].strip()
+        model = (fields.get("model") or [""])[0].strip()
 
         if not question:
             return self._send(home(error="请先输入一个问题。"), status=400)
@@ -870,7 +1017,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             result = answer_question(question, top_k=6, use_llm=self.use_llm, make_pdf=True,
                                      pipeline=use_pipeline, approve=approve,
-                                     search_query=search_query)
+                                     search_query=search_query, model=model)
         except Exception as exc:                             # noqa: BLE001
             return self._send(
                 page("出错了", "<section class='result-head'><h1>生成失败</h1></section>"
@@ -893,7 +1040,7 @@ class Handler(BaseHTTPRequestHandler):
         source_id = (fields.get("source_id") or [""])[0].strip()
         approver = (fields.get("approved_by") or [""])[0].strip()
 
-        if not re.fullmatch(r"SRC\d{3}", source_id):
+        if not re.fullmatch(r"(?:SRC|S)\d{3}", source_id):
             return self._send(kb_page("source_id 不合法：{0}".format(source_id), False),
                               status=400)
         if not KNOWLEDGE_CLI.is_file():

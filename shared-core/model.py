@@ -106,7 +106,7 @@ def _fill_arguments(arguments: dict, user_text: str) -> dict:
     url = url_match.group() if url_match else ""
     path_match = re.search(r"[\w\-./]+\.(?:md|txt|json)", user_text)
     path = path_match.group() if path_match else ""
-    sid_match = re.search(r"SRC\d{3}", user_text, re.IGNORECASE)
+    sid_match = re.search(r"(?:SRC|S)\d{3}", user_text, re.IGNORECASE)
     sid = sid_match.group().upper() if sid_match else ""
     approver_match = re.search(r"批准人\s*[:：]\s*(\S+)", user_text)
     approver = approver_match.group(1) if approver_match else ""

@@ -95,7 +95,7 @@ def _parse_card(text):
         if match:
             fields[key] = match.group(1).strip().strip("|").strip()
     if "source_id" not in fields:
-        match = re.search(r"(SRC\d{3})", text)
+        match = re.search(r"((?:SRC|S)\d{3})", text)
         if match:
             fields["source_id"] = match.group(1)
     return fields

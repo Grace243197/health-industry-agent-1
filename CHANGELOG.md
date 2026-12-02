@@ -3,7 +3,7 @@
 > 本文件记录每一轮**实质改动**：改了什么、为什么改、怎么验证、怎么回滚。
 > 详细过程与实测输出在 `docs/` 下对应文档里，这里只留索引与结论。
 
-当前仓库版本：**v12.1-probe-security**（2026-12-02）
+当前仓库版本：**v13-industry-kb**（2026-12-02）
 
 ---
 
@@ -25,6 +25,54 @@
 | V11 | 2026-12-01 | 中文优先（术语映射）、历史提问 + 搜索、unslop 重做网页、清理旧数据 | `docs/v11-chinese-history-ui-20261201.md` |
 | V12 | 2026-12-02 | 中文答案（机翻/模型）、历史网页回看、根目录 `.env` 统一 key、相关性闸门 | `docs/v12-chinese-output-history-web-20261202.md` |
 | V12.1 | 2026-12-02 | 自检脚本不再打印完整 key；key 格式预检；补 PowerShell 与 401 排查说明；单测 96 | 同上 |
+| V13 | 2026-12-02 | 旧库迁移为 41 份来源/41 卡/9 主题页；Agent 默认模式；模型可选；主题页浏览 | `docs/v13-industry-kb-20261202.md`、`docs/kb-gap-report-20261202.md` |
+
+---
+
+## V13（2026-12-02）逐项说明
+
+### 1. 改了什么
+
+| 路径 | 类型 | 内容 |
+|---|---|---|
+| `tools/migrate_kb.py` | 新增 | 迁移 W3/W2/当前测试库，补 10 篇精选 PubMed，重建 41 份来源/41 卡/9 主题页/registry |
+| `knowledge-agent/knowledge_base/` | 重建 | 新增 `sources/`、`cards/`、`topics/`、`claims/`、`frozen/`、README、pending_sources |
+| `tools/ask_report.py` | 修改 | 中英同义词归并检索；宽问题优先产品/招聘/纪要；Agent 最终答案接模型；S/SRC 双编号兼容 |
+| `tools/web_ui.py` | 修改 | Agent 调研/快速问答模式；模型下拉；批准人说明；`/kb/topics` 主题页浏览 |
+| `generator-agent/agent/draft.py` | 修改 | 摘要优先 RESULTS/CONCLUSIONS 与结果数字，修正小数断句 |
+| `dispatcher-agent/pipeline.py` | 修改 | 选源用英文检索词，报告标题仍用原问题；S/SRC 双编号 |
+| `verify-agent/precheck.py` / `shared-core/model.py` | 修改 | 兼容 S 与 SRC 编号 |
+| `docs/v13-...md` / `docs/kb-gap-report-...md` | 新增 | 迁移说明与对照任务书的缺口 |
+
+### 2. 为什么
+
+网页当前只有 4 条测试来源，且旧库（W3 10 份 + W2 19 卡）一直没迁进来；任务书要求 40 份、9 主题页、4 类资料、每方向 ≥6。网页还把 Agent 做成勾选项、批准人没有解释、模型不可选。
+
+### 3. 怎么验证
+
+- `knowledge-agent --check`：registry 41 条，frozen=41；`generator-agent --check` 双源通过。
+- 方向：RD24 / CL20 / AD7 / PC8；类型：论文16 / 招聘11 / 百科8 / 产品4 / 会议2；等级 A14 / B2 / C25。
+- 快速问答“睡眠健康行业调研”：中文模型回答，引用 S003/S004/S006/S007/S011/S012。
+- Agent 调研“CPAP 依从性对心血管结局有什么影响”：中文模型回答引用 S028/S029，指出依从性与 MACCE 风险降低相关、整体 CPAP 未预防心血管事件。
+- `/kb/topics` 200，9 页；`/kb/topic/RD_sensors_and_algorithms.md` 200。
+- 单测：10+9+17+19+21+23 = **99 全过**。
+
+### 4. 怎么回滚
+
+```bash
+git revert <本轮 commit>
+```
+
+旧库备份在系统临时目录 `kb-backup-*`（不在仓库内）。
+
+### 5. 边界
+
+- 41 份中 25 份是 C 级（百科/纪要/手册/招聘），只能当线索；
+- 9 个主题页仍基于旧 10 份资料，新增 31 份未系统整合；
+- 缺市场规模、竞争格局、医保/注册政策等行研核心数据；
+- claims/evidence/relations 只迁移了部分。
+
+详见 `docs/kb-gap-report-20261202.md`。
 
 ---
 

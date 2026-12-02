@@ -64,5 +64,33 @@ class RegistryLoading(unittest.TestCase):
         self.assertEqual(page.count('name="approved_by"'), 1)
 
 
+class Topics(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.temp.name)
+        (self.folder / "RD_demo.md").write_text(
+            "# 传感器\n\n## 关键认识\n\n- 条目一\n- 条目二\n", encoding="utf-8")
+        self.original = web_ui.KB_TOPICS
+        web_ui.KB_TOPICS = self.folder
+
+    def tearDown(self):
+        web_ui.KB_TOPICS = self.original
+        self.temp.cleanup()
+
+    def test_topics_page_lists_topic(self):
+        page = web_ui.topics_page().decode("utf-8")
+        self.assertIn("传感器", page)
+        self.assertIn("/kb/topic/RD_demo.md", page)
+
+    def test_topic_page_renders_markdown(self):
+        page = web_ui.topic_page("RD_demo.md").decode("utf-8")
+        self.assertIn("<h1>传感器</h1>", page)
+        self.assertIn("<li>条目一</li>", page)
+
+    def test_topic_page_rejects_traversal(self):
+        page = web_ui.topic_page("../../.env").decode("utf-8")
+        self.assertIn("404", page)
+
+
 if __name__ == "__main__":
     unittest.main()

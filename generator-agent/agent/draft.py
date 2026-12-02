@@ -130,6 +130,31 @@ def _relevant(items, topic: str) -> list:
     return kept or items
 
 
+def _score_sentence(raw: str, cleaned: str) -> tuple:
+    """结果/结论句优先；方法句降权；带数字与统计量的句子加分。"""
+    lowered = raw.strip().lower()
+    score = 0
+    if re.match(r"^(results?|conclusions?|findings|interpretation)\b", lowered):
+        score += 5
+    if re.match(r"^(methods?|study selection|data sources|design|setting|"
+                r"participants|interventions)\b", lowered):
+        score -= 4
+    if re.search(r"\d", cleaned):
+        score += 2
+    if re.search(r"\b(ci|hr|or|rr|p\s*[<=])\b", lowered):
+        score += 1
+    hits = sum(1 for word in ("adherence", "cardiovascular", "hazard", "risk",
+                              "outcome", "events", "associated", "reduction")
+               if word in lowered)
+    score += min(hits, 3)
+    if re.search(r"hazard ratio|reduced risk|associated with|did not prevent|"
+                 r"no differences", lowered):
+        score += 4
+    if "mean [sd]" in lowered or "body mass index" in lowered:
+        score -= 4
+    return score, len(cleaned)
+
+
 def _snippet(text: str, limit: int = 220) -> str:
     """从来源卡/入库文件里取一段可引用的正文。
 
@@ -175,23 +200,24 @@ def _snippet(text: str, limit: int = 220) -> str:
         # 硬换行后的短行（如 "outcomes."）是上一句的续行，不能当噪声丢掉
         if len(cleaned) >= 20 or (prose and not TERMINAL.search(prose[-1])):
             prose.append(cleaned)
-        if sum(len(item) for item in prose) > 1200:
+        if sum(len(item) for item in prose) > 4000:
             break
     if not prose:
         return ""
 
     body = re.sub(r"\s+", " ", " ".join(prose)).strip()
-    sentences = re.split(r"(?<=[.!?。！？])\s*", body)
+    sentences = re.split(r"(?<=[。！？])|(?<=[.!?])\s+(?=[A-Z0-9(\[])", body)
     usable = []
     for sentence in sentences:
-        sentence = sentence.strip()
-        sentence = re.sub(r"^(?:{0})\s*[:：]\s*".format("|".join(SECTION_LABELS)),
-                          "", sentence, flags=re.IGNORECASE)
-        if (len(sentence) >= 40 and "doi:" not in sentence.lower()
-                and "copyright" not in sentence.lower()):
-            usable.append(sentence)
+        raw_sentence = sentence.strip()
+        cleaned = re.sub(r"^(?:{0})\s*[:：]\s*".format("|".join(SECTION_LABELS)),
+                         "", raw_sentence, flags=re.IGNORECASE)
+        if (len(cleaned) >= 40 and "doi:" not in cleaned.lower()
+                and "copyright" not in cleaned.lower()):
+            usable.append((raw_sentence, cleaned))
     if usable:
-        return _clip(max(usable, key=len), limit)
+        best = max(usable, key=lambda pair: _score_sentence(*pair))
+        return _clip(best[1], limit)
     return _clip(body, limit)
 
 

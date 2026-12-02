@@ -63,7 +63,7 @@ def _harvest_payload(stdout):
     return {}
 
 
-CLAIM_ROW = re.compile(r"^\|\s*\d+\s*\|(.+?)\|\s*(SRC\d{3})\s*\|")
+CLAIM_ROW = re.compile(r"^\|\s*\d+\s*\|(.+?)\|\s*((?:SRC|S)\d{3})\s*\|")
 
 
 def _prepare_verification(config, report_md):
@@ -175,7 +175,7 @@ def run_pipeline(config, topic, approve="", limit=3, make_pdf=True, search_query
 
     # 4) 出稿（双源强制：没有 frozen 会被拒绝）
     outcome = execute(config, "生成 Agent", paths["generator"],
-                      ["--draft", topic, "--limit", str(max(2, limit * 2))])
+                      ["--draft", harvest_query, "--limit", str(max(2, limit * 2))])
     if not record("draft", outcome):
         return {"ok": False, "stage": "draft", "steps": steps,
                 "message": "生成阶段失败（未通过双源强制或无可引用素材）"}
@@ -203,7 +203,7 @@ def run_pipeline(config, topic, approve="", limit=3, make_pdf=True, search_query
         steps.append({"stage": "rollback_plan", "ok": True, "returncode": 0,
                       "stdout": "被驳回来源：{0}".format("、".join(rejected)), "stderr": ""})
         outcome = execute(config, "生成 Agent", paths["generator"],
-                          ["--draft", topic, "--limit", str(max(2, limit * 2)),
+                          ["--draft", harvest_query, "--limit", str(max(2, limit * 2)),
                            "--exclude", ",".join(rejected)])
         if record("redraft", outcome):
             match = GENERATED_RE.search(outcome["stdout"])
