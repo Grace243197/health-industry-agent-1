@@ -536,28 +536,27 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
 def _pipeline_web_search(question: str, search_query: str) -> list[dict]:
     """Agent 调研模式的联网搜索：从中文问题提取领域专业词构造 Bing 搜索。
 
-    通用词（health/sleep/industry）在 Bing 里全返回字典/期刊页，
-    因此改用 zh_terms 里的专业词（sleep apnea/CPAP/polysomnography）组合搜索。
-    无领域词命中时，用 search_query 去通用词后直接搜，不强制 fallback 到睡眠领域。
+    Bing 只对 "research" 过敏（全引向期刊页），其他词（sleep/adult/monitoring）组合使用不会。
+    无领域词命中时，从中文问题去停用词后再搜，不强制 fallback 到睡眠领域。
     """
     import datetime as _datetime
     evidence: list[dict] = []
-    # 从中文问题提取领域专业词（跳过太泛的词）
     domain_words = expand_terms(question)
-    skip = {"health", "sleep", "research", "industry", "market", "adult",
-            "monitoring", "evidence", "standard", "policy", "cost", "insurance",
-            "guideline", "wearable"}
-    concrete = [w for w in domain_words if w.lower() not in skip]
+    # 只跳过真正有毒的词（"research"在Bing全返回期刊页）
+    toxic = {"research"}
+    concrete = [w for w in domain_words if w.lower() not in toxic]
     if concrete:
-        core = " ".join(concrete[:4])
+        core = " ".join(concrete[:5])
     else:
-        # 无睡眠领域词命中：用 search_query 去通用词，不用睡眠 fallback
-        core = (search_query or question)
-        for w in skip:
-            core = core.replace(w, "").replace(w.capitalize(), "")
-        core = " ".join(core.split())  # 压缩多余空格
-        if len(core) < 5:
-            core = question  # 太短就用原始中文问题
+        # 无领域词：用中文问题去掉常见虚词
+        import re as _re
+        stop_chars = "帮我请一下的了吗呢吧调研看看查查有没有什么情况相关"
+        core = question
+        for ch in stop_chars:
+            core = core.replace(ch, " ")
+        core = _re.sub(r"\s+", " ", core).strip()
+        if len(core) < 4:
+            core = "sleep apnea CPAP market"  # 最终兜底
     queries = [
         core + " market size report 2025",
         core + " industry analysis trends",
