@@ -259,14 +259,13 @@ details.orig p { margin: 6px 0 0; line-height: 1.6; white-space: pre-wrap; }
 .topic-body li { margin: 4px 0; line-height: 1.7; }
 .topic-body code { font-family: var(--mono); font-size: 12px; background: var(--raised); padding: 1px 4px; border-radius: 4px; }
 #progress {
-  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
-  background: rgba(17, 24, 39, .55); backdrop-filter: blur(3px);
+  position: fixed; right: 24px; bottom: 24px; z-index: 50;
 }
 #progress[hidden] { display: none; }
 .progress-card {
-  width: min(420px, calc(100vw - 40px)); background: var(--card);
-  border-radius: 18px; padding: 24px; border: 1px solid var(--line);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+  width: min(340px, calc(100vw - 40px)); background: var(--card);
+  border-radius: 14px; padding: 18px; border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .12);
 }
 .progress-card strong { font-size: 16px; font-weight: 500; }
 .progress-card p { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
@@ -338,7 +337,11 @@ PROGRESS_HTML = """
         item.className = i <= index ? 'on' : '';
       });
     }, 5000);
-    fetch('/ask', { method: 'POST', body: new FormData(form) })
+    fetch('/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body: new URLSearchParams(new FormData(form))
+    })
       .then(function (response) {
         return response.text().then(function (text) {
           return { ok: response.ok, text: text };
