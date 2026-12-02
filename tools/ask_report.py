@@ -538,6 +538,7 @@ def _pipeline_web_search(question: str, search_query: str) -> list[dict]:
 
     通用词（health/sleep/industry）在 Bing 里全返回字典/期刊页，
     因此改用 zh_terms 里的专业词（sleep apnea/CPAP/polysomnography）组合搜索。
+    无领域词命中时，用 search_query 去通用词后直接搜，不强制 fallback 到睡眠领域。
     """
     import datetime as _datetime
     evidence: list[dict] = []
@@ -547,9 +548,16 @@ def _pipeline_web_search(question: str, search_query: str) -> list[dict]:
             "monitoring", "evidence", "standard", "policy", "cost", "insurance",
             "guideline", "wearable"}
     concrete = [w for w in domain_words if w.lower() not in skip]
-    if not concrete:
-        concrete = ["sleep apnea", "CPAP", "polysomnography", "sleep monitoring"]
-    core = " ".join(concrete[:4])
+    if concrete:
+        core = " ".join(concrete[:4])
+    else:
+        # 无睡眠领域词命中：用 search_query 去通用词，不用睡眠 fallback
+        core = (search_query or question)
+        for w in skip:
+            core = core.replace(w, "").replace(w.capitalize(), "")
+        core = " ".join(core.split())  # 压缩多余空格
+        if len(core) < 5:
+            core = question  # 太短就用原始中文问题
     queries = [
         core + " market size report 2025",
         core + " industry analysis trends",
