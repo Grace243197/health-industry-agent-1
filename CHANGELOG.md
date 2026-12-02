@@ -74,6 +74,22 @@ git revert ffd5838
 
 **结论**：本项目网络环境下，Bing 直连（urllib）是唯一可用的免费方案。ddgs 库已安装作为备用通道，网络恢复后自动生效。
 
+### 6. V14.1 增量（2026-12-02 晚）：Agent 调研模式也接入联网搜索
+
+| 路径 | 类型 | 内容 |
+|---|---|---|
+| `tools/ask_report.py` | 修改 | 新增 `_pipeline_web_search()`：Agent 链路完成后搜 Bing + 抓取前 3 页，合并进 evidence 再交给模型；`fetch_page` 返回 `(text, title)` 二元组，优先用页面真 `<title>` |
+| `tools/web_ui.py` | 修改 | Agent 模式进度步骤增加「Bing 联网搜索补充」 |
+
+**为什么**：V14 初版只给"行业报告"模式接了联网搜索，"Agent 调研"仍只走 PubMed/EuropePMC，用户实测截图显示只命中 4 条本地来源（S028-S032），模型直言"信息严重不足"。Agent 调研是查找新证据的主要入口，必须也能搜网页。
+
+**怎么验证**：
+- Agent 调研"帮我调研一下睡眠行业"：pipeline 跑完后自动搜 Bing + 抓取前 3 页，evidence 从 4 条增加到 7 条（含 C 级网页来源）
+- `method_note` 标注"五 Agent 链路（模型组织答案；采集真实联网 + Bing 联网搜索）"
+- 接口兼容：无网络或搜索失败时不影响 pipeline 结果，仅跳过 web 搜索
+
+**commit**：`bcc033b`（本地，待推送）
+
 ---
 
 ### 1. 改了什么
