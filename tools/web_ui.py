@@ -342,9 +342,9 @@ PROGRESS_HTML = """
     var checked = form.querySelector('input[name="mode"]:checked');
     var mode = checked ? checked.value : 'industry';
     var steps = mode === 'industry'
-      ? ['读取 9 个主题页', '抓取公开机构资料', '模型撰写四方向报告', '导出 PDF']
+      ? ['联网搜索行业资料', '读取 9 个主题页', '抓取公开机构页面', '模型撰写四方向报告', '导出 PDF']
       : (mode === 'agent'
-        ? ['采集来源', '入库 / 冻结', '规则校验', '模型组织答案', '导出 PDF']
+        ? ['采集来源（PubMed/EuropePMC）', '入库 / 冻结', 'Bing 联网搜索补充', '规则校验', '模型组织答案', '导出 PDF']
         : ['检索知识库', '模型组织答案', '导出 PDF']);
     box.hidden = false;
     listEl.innerHTML = steps.map(function (text) {

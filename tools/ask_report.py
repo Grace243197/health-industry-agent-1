@@ -32,6 +32,7 @@ from pathlib import Path
 
 from kb_search import load_registry, search
 from translate import to_zh
+from web_search import search_web as _search_web, fetch_page as _fetch_page
 from zh_terms import TERMS as ZH_TERMS, expand_terms, to_english_query
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -532,6 +533,65 @@ def build_markdown(question: str, answer: str, evidence: list[dict], used_llm: b
     return "\n".join(lines)
 
 
+def _pipeline_web_search(question: str, search_query: str) -> list[dict]:
+    """Agent 调研模式的联网搜索：搜 Bing → 抓取前 3 页 → 写入 staging → 返回证据。
+
+    与 industry_report._add_search_sources 逻辑相同，但精简版（只搜一次、只取 3 条）。
+    """
+    import datetime as _datetime
+    evidence: list[dict] = []
+    query = search_query or question
+    try:
+        results = _search_web(query, max_results=4)
+    except Exception:                                       # noqa: BLE001
+        return evidence
+    fetched = 0
+    for result in results:
+        if fetched >= 3:
+            break
+        url = result.get("url", "")
+        if not url:
+            continue
+        try:
+            text, page_title = _fetch_page(url, timeout=10)
+        except Exception:                                   # noqa: BLE001
+            continue
+        if not text or len(text) < 200:
+            continue
+        fetched += 1
+        title = (page_title or result.get("title", "") or url.split("/")[2])[:120]
+        # 简化版 staging 写入（只写 extracted.md，不写完整 card/registry）
+        from industry_report import _next_id, _load_registry, _save_registry
+        import datetime as _dt
+        records = _load_registry()
+        sid = _next_id(records)
+        source_dir = AGENT_KB / "sources" / sid
+        source_dir.mkdir(parents=True, exist_ok=True)
+        (source_dir / "extracted.md").write_text(text, encoding="utf-8")
+        snippet = result.get("snippet", "")[:200]
+        (AGENT_KB / "staging" / (sid + ".md")).write_text(text, encoding="utf-8")
+        record = {
+            "source_id": sid, "title": title, "type": "web_search",
+            "publisher": "web search", "publish_date": "unknown",
+            "ingest_date": _dt.date.today().isoformat(),
+            "url_or_path": url, "domain": "成人睡眠健康", "theme": "联网搜索",
+            "topics": [], "access": "public", "evidence_level": "C",
+            "notes": "Agent 调研联网搜索（Bing），自动抓取，待人工核验",
+            "extracted_path": "knowledge-agent/knowledge_base/sources/{0}/extracted.md".format(sid),
+            "path": "staging/{0}.md".format(sid),
+            "status": "staging", "approved_by": "", "version": 1,
+            "updated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        }
+        records.append(record)
+        _save_registry(records)
+        evidence.append({
+            "source_id": sid, "title": title, "evidence_level": "C",
+            "type": "web_search", "file": "staging/{0}.md".format(sid),
+            "text": clip_text(text[:1000], 500),
+        })
+    return evidence
+
+
 def answer_via_pipeline(question: str, approve: str = "", limit: int = 2,
                         search_query: str = "", model: str = "") -> dict:
     """走五 Agent 链路：调度 → 采集 → 知识库 → 生成 → 校验 → PDF。
@@ -589,6 +649,11 @@ def answer_via_pipeline(question: str, approve: str = "", limit: int = 2,
         })
 
     _translate_evidence(evidence)
+    # 注入联网搜索结果：Bing 搜索 + 抓取前 3 页，与 pipeline 证据合并
+    web_evidence = _pipeline_web_search(question, search_query)
+    if web_evidence:
+        _translate_evidence(web_evidence)
+        evidence.extend(web_evidence)
     rule_answer = "\n".join(
         "- {0} [{1} | {2}]".format(item.get("text_zh") or item["text"],
                                    item["source_id"], item["evidence_level"])
@@ -600,8 +665,9 @@ def answer_via_pipeline(question: str, approve: str = "", limit: int = 2,
             question, evidence, model or _model_name())
         if used_llm and model_answer.strip():
             answer = model_answer
-    method_note = ("五 Agent 链路（模型组织答案；采集真实联网）" if used_llm
-                   else "五 Agent 链路（规则模板，未调用模型；采集真实联网）")
+    web_note = " + Bing 联网搜索" if web_evidence else ""
+    method_note = ("五 Agent 链路（模型组织答案；采集真实联网{0}）".format(web_note) if used_llm
+                   else "五 Agent 链路（规则模板，未调用模型；采集真实联网{0}）".format(web_note))
 
     # 链路产物在 generator-agent/reports/；网页下载只放行 output/。
     # 这里用中文要点重建一份展示用报告，读取原文的 PDF 仍保留在 generator 目录。
