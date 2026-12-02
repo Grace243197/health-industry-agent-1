@@ -284,8 +284,7 @@ details.orig p { margin: 6px 0 0; line-height: 1.6; white-space: pre-wrap; }
 .progress-card strong { font-size: 16px; font-weight: 500; }
 .progress-card p { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
 .progress-bar { height: 4px; margin-top: 16px; border-radius: 999px; background: var(--raised); overflow: hidden; }
-.progress-bar span { display: block; height: 100%; width: 100%; background: var(--accent); transform-origin: left; animation: fill 90s linear forwards; }
-@keyframes fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.progress-bar span { display: block; height: 100%; width: 0%; background: var(--accent); transition: width 0.5s ease; }
 .progress-steps { margin: 12px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
 .progress-steps li { padding: 3px 0; }
 .progress-steps li.on { color: var(--ink); }
@@ -325,9 +324,9 @@ PROGRESS_HTML = """
   <div class="progress-card" role="status" aria-live="polite">
     <strong>正在生成报告</strong>
     <p id="progress-step">准备中</p>
-    <div class="progress-bar"><span></span></div>
+    <div class="progress-bar"><span id="progress-fill"></span></div>
     <ul class="progress-steps" id="progress-steps"></ul>
-    <p>复杂问题可能需要 30–90 秒，请不要关闭页面。</p>
+    <p>复杂问题可能需要 30–120 秒，请不要关闭页面。完成后自动跳转结果页。</p>
   </div>
 </div>
 <script>
@@ -337,12 +336,13 @@ PROGRESS_HTML = """
   var box = document.getElementById('progress');
   var stepEl = document.getElementById('progress-step');
   var listEl = document.getElementById('progress-steps');
+  var fillEl = document.getElementById('progress-fill');
   form.addEventListener('submit', function (event) {
     event.preventDefault();
     var checked = form.querySelector('input[name="mode"]:checked');
     var mode = checked ? checked.value : 'industry';
     var steps = mode === 'industry'
-      ? ['联网搜索行业资料', '读取 9 个主题页', '抓取公开机构页面', '模型撰写四方向报告', '导出 PDF']
+      ? ['联网搜索行业资料', '读取主题页与招聘卡', '抓取公开机构页面', '模型撰写四方向报告', '导出 PDF']
       : (mode === 'agent'
         ? ['采集来源（PubMed/EuropePMC）', '入库 / 冻结', 'Bing 联网搜索补充', '规则校验', '模型组织答案', '导出 PDF']
         : ['检索知识库', '模型组织答案', '导出 PDF']);
@@ -350,40 +350,44 @@ PROGRESS_HTML = """
     listEl.innerHTML = steps.map(function (text) {
       return '<li>' + text + '</li>';
     }).join('');
-    var index = 0;
+    var current = 0;
     stepEl.textContent = steps[0];
     listEl.children[0].className = 'on';
+    // 真实进度：每 8 秒推进一步，最多到倒数第二步（最后一步等真正完成）
     var timer = setInterval(function () {
-      index = Math.min(index + 1, steps.length - 1);
-      stepEl.textContent = steps[index];
-      Array.prototype.forEach.call(listEl.children, function (item, i) {
-        item.className = i <= index ? 'on' : '';
-      });
-    }, 5000);
+      if (current < steps.length - 2) {
+        current++;
+        stepEl.textContent = steps[current];
+        Array.prototype.forEach.call(listEl.children, function (item, i) {
+          item.className = i <= current ? 'on' : '';
+        });
+      }
+      fillEl.style.width = Math.min(95, Math.round((current + 1) / steps.length * 100)) + '%';
+    }, 8000);
     fetch('/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
       body: new URLSearchParams(new FormData(form))
     })
       .then(function (response) {
-        return response.text().then(function (text) {
-          return { ok: response.ok, text: text };
-        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.json();
       })
-      .then(function (result) {
+      .then(function (data) {
         clearInterval(timer);
-        if (!result.ok) {
-          stepEl.textContent = '生成失败，请返回重试';
-          return;
+        fillEl.style.width = '100%';
+        stepEl.textContent = '完成，正在跳转结果页';
+        // 跳转到正常结果页 URL（浏览器历史可记录、刷新不丢）
+        if (data.redirect) {
+          window.location.href = data.redirect;
+        } else {
+          window.location.href = '/';
         }
-        document.open();
-        document.write(result.text);
-        document.close();
-        window.scrollTo(0, 0);
       })
       .catch(function (error) {
         clearInterval(timer);
-        stepEl.textContent = '请求失败：' + error;
+        stepEl.textContent = '生成失败：' + (error.message || '请返回重试');
+        fillEl.style.background = 'var(--bad)';
       });
   });
 })();
@@ -1204,14 +1208,18 @@ class Handler(BaseHTTPRequestHandler):
                                          model=model)
         except Exception as exc:                             # noqa: BLE001
             return self._send(
-                page("出错了", "<section class='result-head'><h1>生成失败</h1></section>"
-                              "<section class='card'><p class='notice bad'>{0}: {1}</p>"
-                              "<a class='btn' href='/'>返回提问</a></section>".format(
-                                  html.escape(type(exc).__name__), html.escape(str(exc)))),
-                status=500,
-            )
+                json.dumps({"error": "{0}: {1}".format(
+                    type(exc).__name__, str(exc))}).encode("utf-8"),
+                status=500, content_type="application/json; charset=utf-8")
 
-        return self._send(result_page(result))
+        stamp = Path(result.get("md_path", "")).stem.replace("_report", "")
+        if not stamp:
+            return self._send(
+                json.dumps({"error": "报告生成失败，未获得时间戳"}).encode("utf-8"),
+                status=500, content_type="application/json; charset=utf-8")
+        return self._send(
+            json.dumps({"redirect": "/report/" + stamp}).encode("utf-8"),
+            content_type="application/json; charset=utf-8")
 
     def _kb_action(self, action: str):
         """审批操作统一走 knowledge-agent 的 run_cli，不在网页里直接改文件。"""
