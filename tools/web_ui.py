@@ -434,6 +434,61 @@ def _stamp_to_text(stamp: str) -> str:
     return moment.strftime("%m-%d %H:%M")
 
 
+def _md_to_html(text: str) -> str:
+    """把简单 Markdown 转成 HTML（标题/加粗/列表/链接/段落）。"""
+    import re as _re
+    lines = text.split("\n")
+    out, in_list = [], False
+    for line in lines:
+        stripped = line.rstrip()
+        # 空行结束列表
+        if not stripped:
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            out.append("")
+            continue
+        # 标题
+        m = _re.match(r"^(#{1,4})\s+(.+)$", stripped)
+        if m:
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            level = len(m.group(1))
+            out.append("<h{0}>{1}</h{0}>".format(level, _re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", m.group(2))))
+            continue
+        # 无序列表
+        m = _re.match(r"^[-*]\s+(.+)$", stripped)
+        if m:
+            if not in_list:
+                out.append("<ul>")
+                in_list = True
+            item = _re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", m.group(1))
+            out.append("<li>{0}</li>".format(item))
+            continue
+        # 普通段落
+        if in_list:
+            out.append("</ul>")
+            in_list = False
+        line_html = _re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", stripped)
+        out.append("<p>{0}</p>".format(line_html))
+    if in_list:
+        out.append("</ul>")
+    return "\n".join(out)
+    if not stamp:
+        return ""
+    try:
+        moment = datetime.datetime.fromisoformat(stamp)
+        return moment.strftime("%m-%d %H:%M")
+    except ValueError:
+        pass
+    try:
+        moment = datetime.datetime.strptime(stamp, "%Y%m%d-%H%M%S")
+    except (TypeError, ValueError):
+        return stamp
+    return moment.strftime("%m-%d %H:%M")
+
+
 def _clip_words(text: str, limit: int) -> str:
     return clip_text(text, limit)
 
@@ -829,7 +884,6 @@ def result_page(result: dict) -> bytes:
 </section>
 <section class="card result-card">
   <div class="answer">{answer}</div>
-  <p class="note">人工闸门或采集失败会中止链路；没有产物时不会写历史记录。</p>
   <div class="actions"><a class="btn" href="/">返回提问</a></div>
 </section>""".format(back=icon("back"), answer=html.escape(result.get("answer", "")))
         return page("链路中止", body)
@@ -919,7 +973,7 @@ def result_page(result: dict) -> bytes:
 </section>""".format(
         back_href=back_href, back_label=back_label, back=icon("back"),
         question=html.escape(result.get("question", "")),
-        meta=meta, answer=html.escape(result.get("answer", "")), note=html.escape(note),
+        meta=meta, answer=_md_to_html(result.get("answer", "")), note=html.escape(note),
         actions="".join(actions), table=table)
     return page("调研结果 · " + result.get("question", "")[:30], body)
 
