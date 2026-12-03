@@ -347,23 +347,41 @@ def write_answer(question: str, evidence: list[dict], model_name: str = "") -> t
 
     blocks = []
     for item in evidence:
-        blocks.append("[{0}]（等级 {1}｜{2}）\n{3}".format(
-            item["source_id"], item["evidence_level"], item["title"], item["text"]))
+        # 计算证据强度 T 级（与 A/B/C 互补）
+        level = item.get("evidence_level", "C")
+        etype = item.get("type", "")
+        if level == "A":
+            t_level = "T1-T2"
+        elif level == "B":
+            t_level = "T2"
+        elif etype == "web_search":
+            t_level = "T4"
+        else:
+            t_level = "T3-T4"
+        blocks.append("[{0} | {1} | {2}] {3}\n{4}".format(
+            item["source_id"], level, t_level, item["title"], item["text"]))
 
     prompt = (
-        "你是健康行业调研报告撰写者。请基于下面给出的证据，撰写一份结构化的中文调研报告。\n\n"
+        "你是健康行业调研报告撰写者。请撰写一份结构化、叙事驱动的中文调研报告。\n\n"
+        "## 证据等级说明（A/B/C 来源类型 + T1-T4 证据强度）\n"
+        "T1=机制性证据(RCT/形式化证明) T2=功能性证据(基准测试) T3=关联性(观察研究) T4=仅提及(综述/词典)\n"
+        "A/B/C 判来源可信度，T1-T4 判证据强度——两者互补，T4+C 的组合应降权展示。\n\n"
         "## 要求\n"
-        "1. 只能使用给出的证据，不得补充证据之外的数据、结论或常识；\n"
-        "2. 每条结论后必须标注来源编号，例如 [S001]；\n"
-        "3. 证据不足的维度明确写「证据不足」，不要猜测；\n"
-        "4. 专业术语可保留英文缩写；\n"
-        "5. 你可以联网搜索补充信息，联网获得的结论请在末尾单独列出「联网补充」小节。\n\n"
-        "## 报告结构\n"
-        "### 一、摘要（3-5句概括核心发现）\n"
-        "### 二、核心发现（按主题分节，每节含证据要点+来源编号）\n"
-        "### 三、联网补充（基于实时搜索的行业信息，标注[联网]）\n"
-        "### 四、证据缺口（列出缺失的关键信息维度）\n"
-        "### 五、来源清单\n\n"
+        "1. 每条结论带内联引用 [来源编号 | A/B/C | T1-T4]；\n"
+        "2. 所有章节必须存在，即使证据有限也写「证据有限，以下为已知信息」；\n"
+        "3. 叙事结构：What（事实）→ Why（原因/机制）→ So What（影响/建议）；\n"
+        "4. 专业术语保留英文缩写，中文在前英文原文可折叠；\n"
+        "5. 你可以联网搜索补充信息，联网获得的结论带 [联网 | URL | 日期] 格式。\n\n"
+        "## 报告结构（All sections mandatory per ToolUniverse rule 4）\n"
+        "### 一、摘要（3-5句，What→Why→So What）\n"
+        "### 二、核心发现（按主题分节，内联引用）\n"
+        "### 三、联网补充（模型实时搜索的行业信息）\n"
+        "  - 每条带 [联网 | 来源URL | 日期] 标注\n"
+        "  - 标注置信度：✅高 ⚠️中 ❓低\n"
+        "### 四、证据缺口\n"
+        "  - ⚠️ 弱证据维度（有 T4 级来源但不充分）\n"
+        "  - ❌ 空白维度（知识库内无相关来源）\n"
+        "### 五、来源清单（含 A/B/C + T1-T4 双标签）\n\n"
         "问题：{0}\n\n已知证据：\n{1}".format(question, "\n\n".join(blocks))
     )
     payload = {

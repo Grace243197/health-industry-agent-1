@@ -968,7 +968,7 @@ def result_page(result: dict) -> bytes:
 </section>
 <section class="card">
   <h2 class="card-title">证据清单</h2>
-  <p class="card-hint"><span class="level A"></span>A 同行评审 / 标准　<span class="level B"></span>B 权威机构　<span class="level C"></span>C 待核实</p>
+  <p class="card-hint"><span class="level A"></span>A/T1-T2 同行评审/机制性　<span class="level B"></span>B/T2 权威机构/功能性　<span class="level C"></span>C/T3-T4 待核实/弱证据</p>
   {table}
 </section>""".format(
         back_href=back_href, back_label=back_label, back=icon("back"),
