@@ -1,6 +1,67 @@
-# general-domain-research-multi-agent-tool（睡眠健康 · 睡眠监测）
+# 成人睡眠监测 · 多 Agent 调研体系
 
-> **V13（2026-12-02）**：**历史知识库迁移 + 网页模式调整**。把 W3/W2 旧库迁成 `Source → Card → Topic → Registry` 结构，补到 **41 份来源 / 41 张卡 / 9 个主题页**，四方向均 ≥6；网页把 **Agent 调研设为默认模式**（不再是勾选项），并支持模型选择（默认 `qwen3.6-flash`）；批准人明确为“冻结新来源”的人工闸门；新增 `/kb/topics` 主题页浏览。Agent 最终答案也接模型，规则校验仍标 `independent=false`。单测 96 → 99。详见 `docs/v13-industry-kb-20261202.md` 与 `docs/kb-gap-report-20261202.md`。
+> **当前版本 V14（2026-12-03）**：联网搜索 + 千问 enable_search + T1-T4 双标签报告。双击 `启动网页.cmd` 即可使用。
+
+---
+
+## 快速开始
+
+### 1. 启动
+
+```bash
+# 双击启动网页.cmd（推荐）
+# 或手动：
+.venv\Scripts\python.exe tools\web_ui.py --port 8000
+```
+
+浏览器打开 `http://127.0.0.1:8000`
+
+### 2. 三种提问模式
+
+| 模式 | 做什么 | 耗时 | 联网 |
+|---|---|---|---|
+| **行业报告**（默认推荐） | 四方向报告：R&D/Clinics/Administration/Public Communication + 代表岗位 | 30–120s | ✅ Bing 抓取 + 千问联网 |
+| **Agent 调研** | 单问题走五 Agent 链路：采集→入库→冻结→生成→校验 | 30–90s | ✅ Bing 抓取 + PubMed + 千问联网 |
+| **快速问答** | 只查本地知识库（88 条来源） | 5–15s | ❌ |
+
+### 3. 配置模型 key
+
+项目根目录 `.env`（已配置，不提交 git）：
+```
+AGENT_API_KEY=sk-sp-...
+AGENT_BASE_URL=https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1
+AGENT_MODEL=qwen3.6-flash
+```
+
+模型自带 `enable_search` 联网——无需额外配置。自检：`.venv\Scripts\python.exe tools\probe_llm.py`
+
+### 4. 报告特性（V14）
+
+- **双标签证据**：每条结论带 `[来源 | A/B/C | T1-T4]` 标注
+- **两级缺口**：⚠️弱证据(T4) vs ❌空白(缺)
+- **联网补充**：模型实时搜索 `[联网 | URL | 日期 | 置信度]`
+- **叙事结构**：What→Why→So What
+- **Markdown 渲染**：标题/加粗/列表在网页正常显示
+- **下载 PDF**：报告页一键下载
+
+### 5. 知识库
+
+- 88 条来源（含 15 张岗位卡：RD 6 + CL 5 + AD 2 + PC 2）
+- `/kb` 审批台：人工批准后来源冻结入库
+- 知识库目录在 `.gitignore` 内，`registry.jsonl` 被覆盖时用 `tools/rebuild_registry.py` 恢复
+
+### 6. 关闭
+
+```bash
+# 在终端按 Ctrl+C
+# 或直接关终端窗口——不影响磁盘文件和 git
+```
+
+---
+
+## 架构（旧版详细说明）
+
+> 以下为 V1-V13 的历史文档，保留供参考。当前最新架构以 `00-架构说明.md` 为准。
 >
 > **V12（2026-12-02）**：**中文输出 + 历史网页回看 + 一份根目录 key**。答案以中文要点为主，英文原文折叠可查（无 key 时机翻，有 key 时模型中文回答）；历史点进去是网页结果页，不再是裸 Markdown；五个 Agent 统一读取根目录 `.env`，配一次 key 全链路生效。本地检索加相关性闸门（至少命中 2 个主题词），不再把 CPAP 论文硬凑成「睡眠行业调研」。单测 89 → 96。详见 `docs/v12-chinese-output-history-web-20261202.md`。
 >
